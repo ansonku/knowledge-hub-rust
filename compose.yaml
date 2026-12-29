@@ -1,0 +1,40 @@
+# Rust 版自己的資料庫，和 km 的開發站分開。
+name: km-rust
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: hub
+      POSTGRES_USER: hub
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?先執行 scripts/copy-dev-data.sh}
+    ports:
+      - "127.0.0.1:15433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hub -d hub"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # 對照用的 Django：和 Rust 版用同一個資料庫、同一把密鑰，所以兩邊的登入可以互通。只有測試時才啟動：
+  #   docker compose --profile reference up -d django
+  django:
+    image: km-backend
+    profiles: [reference]
+    command: ["gunicorn", "hub.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2", "--timeout", "60"]
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_DB: hub
+      POSTGRES_USER: hub
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
+      PUBLIC_ORIGIN: http://localhost:18080
+    ports:
+      - "127.0.0.1:18092:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  postgres_data:

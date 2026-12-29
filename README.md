@@ -1,0 +1,51 @@
+# km-rust
+
+Knowledge Hub 後端的 Rust 版（Axum、SQLx），目的是和 Django 版比較效能。前端沿用 km 的 Vue。
+
+- **API** 以 `km/docs/docs/api/openapi.yaml` 為準，回應要和 Django 版逐字相同。
+- **資料庫結構** 和 Django 版完全相同（`schema.sql`），兩邊可以用同一份資料。
+- 不包括人臉辨識。
+
+## 啟動
+
+需要 km 的開發站正在執行。
+
+```bash
+scripts/copy-dev-data.sh    # 建立自己的資料庫，並複製開發站的資料（只讀取開發站）
+scripts/run.sh              # http://127.0.0.1:18090，用 LISTEN 可以換位址
+```
+
+## 檢查
+
+```bash
+cargo test                                  # 單元測試
+scripts/check-schema.sh                     # 資料庫結構和 Django 相同
+python3 contract-tests/compare.py           # 同一個請求的回應和 Django 相同
+python3 contract-tests/coverage.py          # 完成了多少端點，加 --missing 列出還缺的
+contract-tests/run.sh                       # 公開文章的共用測試
+contract-tests/accounts.sh                  # 登入、權限、雙因素驗證、成員管理：同一套操作的結果和 Django 相同
+contract-tests/setup.sh                     # 首次設定：在兩個暫時的空資料庫比對
+```
+
+`accounts.sh` 會在 Rust 版自己的資料庫重建 `rt-` 開頭的測試帳號，並清掉那裡的次數限制；不會動到開發站。
+
+`BASE_URL` 指定 Rust 版的位址，`REFERENCE_URL` 指定 Django 的位址。`compare.py` 會大量讀取，但不會寫入資料。
+
+## 進度
+
+- [x] 1. 公開站：文章、搜尋、集合、精選、熱門、瀏覽計數、`/articles/` 入口頁
+- [x] 2. 登入、session、CSRF、權限、雙因素驗證、成員管理、首次設定
+- [ ] 3. 文件、版本、集合與標籤、回收桶、會員閱讀、發布管理
+- [ ] 4. 圖片、影片、HTML 預覽
+- [ ] 5. 留言、錯題本、連結本、AI 工具連線（OAuth、MCP）
+- [ ] 6. 網站設定、管理中心、Telegram、備份與還原
+
+## 已知的差異
+
+- 次數限制放在記憶體，重新啟動後歸零（Django 版放在資料庫）。
+- `/api/` 底下找不到網址時，HTML 外觀比較簡單；`OPTIONS` 回 405，不提供 Django REST framework 的說明。
+- 還沒有 Google 登入：行為和 Django 版沒有設定 `GOOGLE_CLIENT_ID` 時相同，已綁定的帳號也還不能在這裡解除綁定。
+- 首次設定時「從備份還原」和「接手」的部分屬於第 6 階段。
+- 雙因素驗證頁會顯示啟用日期和上次使用的時間；Django 版的範本取錯欄位，這兩項一直是空的。
+- 所有帳號頁面都不讓瀏覽器快取；Django 版只有一部分頁面這樣做。
+- 每日瀏覽數以 America/Chicago 換日，和 Django 版目前的行為相同（它沒有設定 `TIME_ZONE`）。

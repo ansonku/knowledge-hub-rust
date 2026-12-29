@@ -1,0 +1,159 @@
+//! Knowledge Hub 後端的 Rust 版。API 與 Django 版相同，不含人臉辨識。
+
+mod accounts;
+mod collections;
+mod config;
+mod covers;
+mod django;
+mod input;
+mod limits;
+mod mail;
+mod members;
+mod mfa;
+mod pages;
+mod passwords;
+mod publication;
+mod setup;
+mod site;
+mod text;
+mod users;
+mod visit;
+mod web;
+
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    extract::State,
+    http::StatusCode,
+    middleware,
+    response::{IntoResponse, Response},
+    routing::{any, get, post},
+};
+use serde_json::json;
+use sqlx::{PgPool, postgres::PgPoolOptions};
+
+use config::Config;
+use limits::{Limiter, Limits};
+use visit::{Gate, Need};
+
+#[derive(Clone)]
+pub struct App {
+    pub pool: PgPool,
+    pub config: Arc<Config>,
+    /// 每個位址每小時最多回報 120 次瀏覽。
+    pub views: Arc<Limiter>,
+    pub limits: Arc<Limits>,
+    pub settled: Arc<setup::Settled>,
+}
+
+/// 所有網址，不含找不到時的處理。
+pub fn routes(app: App) -> Router {
+    let public = Router::new()
+        .route("/api/public/articles/", get(publication::articles))
+        .route("/api/public/articles/{id}/", get(publication::article))
+        .route("/api/public/articles/{id}/view/", post(publication::record_view))
+        .route("/api/public/collections/", get(publication::collections))
+        .route("/api/public/nav/", get(publication::nav))
+        .route("/api/public/featured/", get(publication::featured))
+        .route("/api/public/popular/", get(publication::popular))
+        .method_not_allowed_fallback(web::method_not_allowed);
+    let pages = Router::new()
+        .route("/articles/", get(publication::site_page))
+        .route("/articles/{id}/", get(publication::article_page))
+        .method_not_allowed_fallback(web::method_not_allowed);
+    let accounts = Router::new()
+        .route("/accounts/", get(accounts::index))
+        .route("/accounts/login/", get(accounts::login).post(accounts::login))
+        .route("/accounts/logout/", get(accounts::logout).post(accounts::logout))
+        .route("/accounts/inactive/", get(accounts::inactive))
+        .route("/accounts/signup/", get(accounts::signup).post(accounts::signup))
+        .route("/accounts/reauthenticate/", get(accounts::reauthenticate).post(accounts::reauthenticate))
+        .route("/accounts/password/change/", get(accounts::password_change).post(accounts::password_change))
+        .route("/accounts/password/reset/", get(accounts::password_reset).post(accounts::password_reset))
+        .route("/accounts/password/reset/done/", get(accounts::password_reset_done))
+        .route("/accounts/password/reset/key/done/", get(accounts::password_reset_key_done))
+        .route("/accounts/password/reset/key/{link}/", get(accounts::password_reset_key).post(accounts::password_reset_key))
+        .route("/accounts/activate/{id}/", get(accounts::activation_form).post(accounts::activation_form))
+        .route("/accounts/activate/{id}/{token}/", get(accounts::activation_link))
+        .route("/accounts/manage/", get(members::manage).post(members::manage))
+        .route("/accounts/manage/{id}/", get(members::manage_one).post(members::manage_one))
+        .route("/accounts/2fa/", get(mfa::index))
+        .route("/accounts/2fa/authenticate/", get(mfa::authenticate).post(mfa::authenticate))
+        .route("/accounts/2fa/trust/", get(mfa::trust).post(mfa::trust))
+        .route("/accounts/2fa/reauthenticate/", get(accounts::mfa_reauthenticate).post(accounts::mfa_reauthenticate))
+        .route("/accounts/2fa/totp/activate/", get(mfa::activate).post(mfa::activate))
+        .route("/accounts/2fa/totp/deactivate/", get(mfa::deactivate).post(mfa::deactivate))
+        .route("/accounts/2fa/recovery-codes/regenerate/", get(mfa::regenerate).post(mfa::regenerate))
+        .route("/accounts/3rdparty/", get(accounts::connections))
+        .route("/accounts/3rdparty/login/cancelled/", get(accounts::social_cancelled))
+        .route("/accounts/3rdparty/login/error/", get(accounts::social_error))
+        .route("/accounts/google/connect/", post(accounts::google_connect))
+        .route("/accounts/google/login/", any(accounts::unavailable))
+        .route("/accounts/google/login/callback/", any(accounts::unavailable))
+        .route("/accounts/google/login/token/", any(accounts::unavailable))
+        .route("/accounts/email/", any(accounts::unavailable))
+        .route("/accounts/password/set/", any(accounts::unavailable))
+        .method_not_allowed_fallback(web::method_not_allowed)
+        .layer(middleware::from_fn_with_state(app.clone(), visit::page));
+    let api = |need, csrf_cookie, router: Router<App>| {
+        let gate = Gate { app: app.clone(), need, csrf_cookie };
+        router.method_not_allowed_fallback(web::method_not_allowed).layer(middleware::from_fn_with_state(gate, visit::api))
+    };
+    let open = Router::new()
+        .route("/api/site/", get(site::settings))
+        .route("/api/setup/verify", post(setup::verify))
+        .route("/api/setup/complete", post(setup::complete));
+    let admin = Router::new().route("/api/users/", get(members::list)).route("/api/users/{id}/", get(members::detail));
+    let accounts = accounts
+        .merge(api(Need::Anyone, false, open))
+        .merge(api(Need::Anyone, true, Router::new().route("/api/setup/", get(setup::status))))
+        .merge(api(Need::Member, true, Router::new().route("/api/auth/me", get(members::me).patch(members::update_me))))
+        .merge(api(Need::Admin, true, admin))
+        .merge(api(Need::Admin, false, Router::new().route("/api/admin/security/", get(members::security).put(members::update_security))));
+    let health = Router::new().route("/api/health", get(health)).method_not_allowed_fallback(web::method_not_allowed);
+    Router::new().merge(public).merge(pages).merge(accounts).layer(middleware::from_fn(web::never_cache)).merge(health).with_state(app)
+}
+
+fn router(app: App) -> Router {
+    let inner = routes(app.clone()).fallback_service(Router::new().fallback(web::not_found).with_state(app.clone()));
+    // 包在外面一層，guard 才會在選擇網址和方法之前執行。
+    Router::new().fallback_service(inner).layer(middleware::from_fn_with_state(app, web::guard))
+}
+
+async fn health(State(app): State<App>) -> Response {
+    match sqlx::query("SELECT 1").execute(&app.pool).await {
+        Ok(_) => Json(json!({ "status": "ok" })).into_response(),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "status": "unavailable" }))).into_response(),
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = Config::from_env()?;
+    // 資料庫暫時連不上也能啟動，/api/health 會回 503。
+    let pool = PgPoolOptions::new().max_connections(10).acquire_timeout(Duration::from_secs(5)).connect_lazy(&config.database_url)?;
+    let listener = tokio::net::TcpListener::bind(&config.listen).await?;
+    println!("已啟動：http://{}", config.listen);
+    let app = App {
+        limits: Arc::new(Limits::new()),
+        settled: Arc::default(),
+        pool,
+        config: Arc::new(config),
+        views: Arc::new(Limiter::new(120, Duration::from_secs(3600))),
+    };
+    if let Err(error) = setup::prepare(&app).await {
+        eprintln!("無法確認首次設定的狀態：{error}");
+    }
+    axum::serve(listener, router(app).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop()).await?;
+    Ok(())
+}
+
+/// Ctrl+C 或 docker stop：先處理完手上的請求再結束。
+async fn stop() {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("可以接收 SIGTERM");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
+    }
+}

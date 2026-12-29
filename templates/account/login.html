@@ -1,0 +1,43 @@
+{% extends "allauth/layouts/credentials.html" %}
+
+
+{% block head_title %}登入 · {{ site_name }}{% endblock %}
+
+{% block content %}
+<section class="login-card" aria-labelledby="login-title">
+  <h1 id="login-title">登入</h1>
+  <form class="login-form" method="post">
+    {{ csrf_input }}
+    {{ redirect_field }}
+    {% for field in form.hidden_fields %}{{ field.html }}{% endfor %}
+    {% if form.non_field_errors %}
+      <div class="login-errors" role="alert">{{ form.non_field_errors }}</div>
+    {% endif %}
+    <div class="login-field">
+      <label for="{{ form.login.id_for_label }}">電子郵件</label>
+      {{ form.login.html }}
+      {{ form.login.errors_html }}
+    </div>
+    <div class="login-field">
+      <label for="{{ form.password.id_for_label }}">密碼</label>
+      {{ form.password.html }}
+      {{ form.password.errors_html }}
+    </div>
+    <div class="login-options">
+      {% if form.remember and not form.remember.is_hidden %}
+        <label class="remember" for="{{ form.remember.id_for_label }}">{{ form.remember.html }} 保持登入</label>
+      {% endif %}
+      <a href="/accounts/password/reset/">忘記密碼</a>
+    </div>
+    <button class="login-action" type="submit">登入</button>
+  </form>
+  
+  {% if providers %}
+    <form class="login-alternative" action="/accounts/google/login/" method="post">
+      {{ csrf_input }}
+      {{ redirect_field }}
+      <button class="login-action google-action" type="submit">使用 Google 登入</button>
+    </form>
+  {% endif %}
+</section>
+{% endblock %}

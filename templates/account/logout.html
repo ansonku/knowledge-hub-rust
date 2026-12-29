@@ -1,0 +1,40 @@
+{% extends "allauth/layouts/base.html" %}
+{% block head_title %}
+    登出
+{% endblock %}
+{% block content %}
+    <h1>
+        登出
+    </h1>
+
+    <p>
+        您確定要登出嗎？
+    </p>
+
+    
+    
+<form method="post"
+      action="/accounts/logout/">
+    
+            {{ csrf_input }}
+            {{ redirect_field }}
+        
+    
+            
+
+<button
+
+
+
+
+type="submit"
+>
+
+                登出
+            
+</button>
+
+        
+</form>
+
+{% endblock %}

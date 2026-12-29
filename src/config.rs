@@ -1,0 +1,101 @@
+//! 設定，全部來自環境變數；名稱沿用 Django 版。
+
+use std::path::PathBuf;
+
+use axum::http::{HeaderMap, header};
+use chrono_tz::Tz;
+
+use crate::django::Cipher;
+
+pub struct Config {
+    pub database_url: String,
+    pub listen: String,
+    pub public_origin: String,
+    pub allowed_hosts: Vec<String>,
+    /// 每日瀏覽數以哪個時區換日。Django 版沒有設定 TIME_ZONE，用的是預設的 America/Chicago。
+    pub time_zone: Tz,
+    /// 簽署 session、連結和 cookie。和 Django 版用同一把時，兩邊可以共用登入。
+    pub secret_key: String,
+    /// 加密驗證器的密鑰。
+    pub mfa: Cipher,
+    pub has_mfa_key: bool,
+    pub smtp: Option<Smtp>,
+    pub mail_from: String,
+    /// 沒有設定 SMTP 時，信件存成這裡的檔案。
+    pub mail_dir: PathBuf,
+    pub documents: PathBuf,
+    /// 和備份服務共用的檔案。
+    pub state: PathBuf,
+    pub max_batch: i64,
+}
+
+pub struct Smtp {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    pub tls: bool,
+}
+
+fn var(name: &str, default: &str) -> String {
+    std::env::var(name).ok().filter(|value| !value.is_empty()).unwrap_or_else(|| default.to_string())
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
+        let secret_key = std::env::var("DJANGO_SECRET_KEY")
+            .ok()
+            .filter(|key| !key.is_empty())
+            .ok_or("請設定 DJANGO_SECRET_KEY，或用 scripts/run.sh 啟動")?;
+        let mfa_key = std::env::var("MFA_ENCRYPTION_KEY").ok().filter(|key| !key.is_empty());
+        let host = var("SMTP_HOST", "");
+        let smtp = if host.is_empty() {
+            None
+        } else {
+            Some(Smtp {
+                host,
+                port: var("SMTP_PORT", "587").parse()?,
+                username: var("SMTP_USERNAME", ""),
+                password: var("SMTP_PASSWORD", ""),
+                tls: var("SMTP_USE_TLS", "true").to_lowercase() == "true",
+            })
+        };
+        Ok(Config {
+            database_url: std::env::var("DATABASE_URL").map_err(|_| "請設定 DATABASE_URL，或用 scripts/run.sh 啟動")?,
+            listen: var("LISTEN", "127.0.0.1:18090"),
+            public_origin: var("PUBLIC_ORIGIN", "http://localhost:18080").trim_end_matches('/').to_string(),
+            allowed_hosts: var("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(',').map(|host| host.trim().to_lowercase()).collect(),
+            time_zone: var("TIME_ZONE", "America/Chicago").parse()?,
+            mfa: Cipher::new(mfa_key.as_deref(), &secret_key).ok_or("MFA_ENCRYPTION_KEY 的格式不正確")?,
+            has_mfa_key: mfa_key.is_some(),
+            secret_key,
+            smtp,
+            mail_from: var("SMTP_FROM_EMAIL", "knowledge-hub@localhost"),
+            mail_dir: var("MAIL_DIR", "/tmp/hub-mail").into(),
+            documents: var("DOCUMENT_STORAGE", "/var/lib/knowledge-hub/documents").into(),
+            state: var("STATE_DIR", "/var/lib/knowledge-hub/state").into(),
+            max_batch: var("DOCUMENT_MAX_BATCH", "20").parse()?,
+        })
+    }
+
+    pub fn is_https(&self) -> bool {
+        self.public_origin.starts_with("https://")
+    }
+
+    /// Django 的 ALLOWED_HOSTS：完全相同、`*`，或以 `.` 開頭代表包含子網域。
+    pub fn allows_host(&self, headers: &HeaderMap) -> bool {
+        let Some(host) = headers.get(header::HOST).and_then(|value| value.to_str().ok()) else { return false };
+        self.allows_name(host)
+    }
+
+    pub fn allows_name(&self, host: &str) -> bool {
+        let host = host.to_lowercase();
+        let name = match host.rsplit_once(':') {
+            Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+            _ => &host,
+        };
+        self.allowed_hosts.iter().any(|allowed| {
+            allowed == "*" || allowed == name || (allowed.starts_with('.') && (name == &allowed[1..] || name.ends_with(allowed.as_str())))
+        })
+    }
+}
