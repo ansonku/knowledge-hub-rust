@@ -1,0 +1,9 @@
+#!/bin/sh
+# 讓 Django 版的 compose.yaml 和 start.sh 不用修改：`python manage.py <指令>` 改由 km-rust 執行。
+# 映像檔裡沒有 Python。
+case "${1:-}" in
+  manage.py) shift; exec km-rust "$@" ;;
+  -c) exec km-rust health ;;  # compose.yaml 的 healthcheck
+esac
+echo "這個映像檔是 Rust 版，沒有 Python，只接受 python manage.py <指令>" >&2
+exit 2

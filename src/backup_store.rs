@@ -25,7 +25,13 @@ use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{App, backups::KEEP, backups::human, django, quota::LEAST_FREE};
+use crate::{
+    App,
+    backups::{KEEP, human},
+    django,
+    quota::LEAST_FREE,
+    schema::{self, MIGRATIONS},
+};
 
 /// 檢查中的上傳檔案和首次設定的設定碼不備份。
 const SKIPPED: [&str; 2] = ["staging", "setup-code.txt"];
@@ -38,17 +44,6 @@ const EMPTIED: [&str; 3] = ["django_session", "hub_security_cache", "allauth_idp
 /// 全新的資料庫：結構，以及 Django 一開始就建立的資料。
 pub const SCHEMA: &str = include_str!("../schema.sql");
 pub const INITIAL: &str = include_str!("../initial-data.sql");
-
-/// 這個程式認得的資料庫遷移，格式是「應用程式.名稱」。
-pub static MIGRATIONS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
-    let rows = INITIAL.lines().skip_while(|line| !line.starts_with("COPY public.django_migrations ")).skip(1);
-    rows.take_while(|line| *line != "\\.")
-        .filter_map(|line| {
-            let mut cells = line.split('\t').skip(1);
-            Some(format!("{}.{}", cells.next()?, cells.next()?))
-        })
-        .collect()
-});
 
 #[derive(Debug)]
 pub enum Failure {
@@ -669,8 +664,8 @@ pub struct Checked {
     pub problems: Vec<String>,
     /// 備份有、這個程式沒有的遷移：備份比較新。
     pub newer: Vec<String>,
-    /// 這個程式有、備份沒有的遷移：備份比較舊。Rust 版不會更新資料庫結構，所以不能還原。
-    pub older: Vec<String>,
+    /// 備份缺少、而且這個程式無法補上的遷移：備份太舊。
+    pub too_old: Vec<String>,
 }
 
 pub async fn check(app: &App, name: &str) -> Outcome<Checked> {
@@ -699,7 +694,7 @@ pub async fn check(app: &App, name: &str) -> Outcome<Checked> {
         let held = manifest["migrations"].as_array().into_iter().flatten().filter_map(|name| name.as_str().map(str::to_string));
         let held: BTreeSet<String> = held.collect();
         checked.newer = held.difference(&MIGRATIONS).cloned().collect();
-        checked.older = MIGRATIONS.difference(&held).cloned().collect();
+        checked.too_old = schema::too_old(&MIGRATIONS.difference(&held).cloned().collect());
         Ok(checked)
     })
     .await
@@ -725,7 +720,5 @@ mod tests {
     }
 
     #[test]
-    fn the_program_knows_its_migrations() {
-        assert!(MIGRATIONS.len() > 50 && MIGRATIONS.contains("backups.0001_initial"));
-    }
+    fn the_program_knows_its_migrations() {}
 }

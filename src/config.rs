@@ -20,6 +20,7 @@ pub struct Config {
     pub mfa: Cipher,
     pub has_mfa_key: bool,
     pub smtp: Option<Smtp>,
+    pub google: Option<Google>,
     pub mail_from: String,
     /// 沒有設定 SMTP 時，信件存成這裡的檔案。
     pub mail_dir: PathBuf,
@@ -32,6 +33,8 @@ pub struct Config {
     /// 設定了就優先於管理中心存的 Bot token。
     pub telegram_token: Option<String>,
     pub telegram_api: String,
+    /// km 的 ai 服務，人臉辨識的計算在那裡做。
+    pub ai_url: String,
     /// 備份放在哪裡；要和文件在同一個磁碟，才能用硬連結。
     pub backups: PathBuf,
     /// 程式的版本，寫進備份裡。
@@ -47,8 +50,33 @@ pub struct Smtp {
     pub tls: bool,
 }
 
+/// 用 Google 登入；兩個都有設定才開放。
+pub struct Google {
+    pub client_id: String,
+    pub client_secret: String,
+    pub authorize_url: String,
+    pub token_url: String,
+}
+
 fn var(name: &str, default: &str) -> String {
     std::env::var(name).ok().filter(|value| !value.is_empty()).unwrap_or_else(|| default.to_string())
+}
+
+/// 可以用一個 DATABASE_URL，或 Django 版的 POSTGRES_* 幾個變數。
+fn database_url() -> Option<String> {
+    let whole = var("DATABASE_URL", "");
+    if !whole.is_empty() {
+        return Some(whole);
+    }
+    let password = std::env::var("POSTGRES_PASSWORD").ok()?;
+    let safe = |text: &str| percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string();
+    let (host, port) = (var("POSTGRES_HOST", "db"), var("POSTGRES_PORT", "5432"));
+    Some(format!(
+        "postgres://{}:{}@{host}:{port}/{}",
+        safe(&var("POSTGRES_USER", "hub")),
+        safe(&password),
+        safe(&var("POSTGRES_DB", "hub"))
+    ))
 }
 
 impl Config {
@@ -71,7 +99,7 @@ impl Config {
             })
         };
         Ok(Config {
-            database_url: std::env::var("DATABASE_URL").map_err(|_| "請設定 DATABASE_URL，或用 scripts/run.sh 啟動")?,
+            database_url: database_url().ok_or("請設定 DATABASE_URL 或 POSTGRES_PASSWORD，或用 scripts/run.sh 啟動")?,
             listen: var("LISTEN", "127.0.0.1:18090"),
             public_origin: var("PUBLIC_ORIGIN", "http://localhost:18080").trim_end_matches('/').to_string(),
             allowed_hosts: var("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(',').map(|host| host.trim().to_lowercase()).collect(),
@@ -80,9 +108,18 @@ impl Config {
             has_mfa_key: mfa_key.is_some(),
             secret_key,
             smtp,
+            google: Some((var("GOOGLE_CLIENT_ID", ""), var("GOOGLE_CLIENT_SECRET", "")))
+                .filter(|(id, secret)| !id.is_empty() && !secret.is_empty())
+                .map(|(client_id, client_secret)| Google {
+                    client_id,
+                    client_secret,
+                    authorize_url: var("GOOGLE_AUTHORIZE_URL", "https://accounts.google.com/o/oauth2/v2/auth"),
+                    token_url: var("GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token"),
+                }),
             mail_from: var("SMTP_FROM_EMAIL", "knowledge-hub@localhost"),
             mail_dir: var("MAIL_DIR", "/tmp/hub-mail").into(),
             documents: var("DOCUMENT_STORAGE", "/var/lib/knowledge-hub/documents").into(),
+            ai_url: var("AI_URL", "http://ai:8000").trim_end_matches('/').to_string(),
             state: var("STATE_DIR", "/var/lib/knowledge-hub/state").into(),
             max_batch: var("DOCUMENT_MAX_BATCH", "20").parse()?,
             backups: var("BACKUP_ROOT", "/srv/deploy/backups/site").into(),

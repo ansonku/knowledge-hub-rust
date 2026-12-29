@@ -186,6 +186,19 @@ pub async fn show(State(app): State<App>, visit: Visit, Id(id): Id) -> Answer {
 /// 沒有版本使用，而且在 `$1` 之前上傳的影片 `v`。
 pub const UNUSED: &str = " v.uploaded_at < $1 AND NOT EXISTS (SELECT 1 FROM documents_versionvideo u WHERE u.video_id = v.id) ";
 
+/// 可以清掉的數量和大小，不會真的清。
+pub async fn unused(app: &App) -> sqlx::Result<(usize, i64)> {
+    let sql = format!("SELECT count(*), coalesce(sum(v.size), 0)::bigint FROM documents_documentvideo v WHERE {UNUSED}");
+    let (count, size): (i64, i64) =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(chrono::Utc::now() - grace()).fetch_one(&app.pool).await?;
+    Ok((count as usize, size))
+}
+
+/// videos/ 要讓 Nginx 讀得到，所以和其他資料夾的權限不同。
+pub fn open_folder(root: &Path) -> io::Result<()> {
+    fs::set_permissions(root.join("videos"), Permissions::from_mode(0o750))
+}
+
 /// 清掉沒有使用、超過保留時間的影片，回傳數量和大小；以及當機時留下、只收到一半的檔案。
 pub async fn collect(app: &App) -> sqlx::Result<(usize, i64)> {
     let root = app.config.documents.clone();

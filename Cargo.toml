@@ -29,7 +29,7 @@ percent-encoding = "2.3.2"
 png = "0.18.1"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 regex = "1.13.2"
-rustix = { version = "1.1.7", features = ["fs"] }
+rustix = { version = "1.1.7", features = ["fs", "termios"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha1 = "0.11.0"

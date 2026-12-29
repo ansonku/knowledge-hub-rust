@@ -1,0 +1,10 @@
+**
+!Cargo.toml
+!Cargo.lock
+!src/**
+!templates/**
+!assets/**
+!schema.sql
+!initial-data.sql
+!upgrades.sql
+!deploy/python

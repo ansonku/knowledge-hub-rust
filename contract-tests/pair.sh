@@ -1,4 +1,5 @@
 # 由其他腳本載入：準備兩份複製出來的資料庫和檔案，各啟動一個後端，結束時刪除，不動原本的資料。
+# 兩邊啟動時都會先做同樣的整理（補索引、清掉沒有使用的檔案）。
 # 先設定 PAIR（名稱）、RUST_PORT、DJANGO_PORT。KM_RUST 是要測的執行檔，預設 target/release/km-rust。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -28,7 +29,10 @@ cp -r data/documents "$files/django/documents"; cp -r data/documents "$files/rus
 docker run -d --name "km-rust-$PAIR-django" --user "$(id -u):$(id -g)" --network km-rust_default -p "127.0.0.1:$DJANGO_PORT:8000" \
   -e POSTGRES_HOST=db -e POSTGRES_DB="km_${PAIR}_django" -e POSTGRES_USER=hub -e POSTGRES_PASSWORD -e DJANGO_SECRET_KEY \
   -e PUBLIC_ORIGIN=http://localhost:18080 -e LOCAL_HTML_PREVIEW="${LOCAL_HTML_PREVIEW:-false}" -e STATE_DIR=/files/state -e DOCUMENT_STORAGE=/files/documents -v "$files/django:/files" \
-  ${DJANGO_ARGS[@]+"${DJANGO_ARGS[@]}"} --tmpfs /tmp/hub-mail:mode=1777 km-backend gunicorn hub.wsgi:application --bind 0.0.0.0:8000 --workers 1 >/dev/null
+  ${DJANGO_ARGS[@]+"${DJANGO_ARGS[@]}"} --tmpfs /tmp/hub-mail:mode=1777 km-backend \
+  sh -ec 'python manage.py shell -v 0 -c "from django.core.management import call_command as run
+for name in (\"prepare_video_storage\", \"index_document_search\", \"finish_document_deletions\", \"collect_unused_images\"): run(name)"
+    exec gunicorn hub.wsgi:application --bind 0.0.0.0:8000 --workers 1' >/dev/null
 DATABASE_URL="postgres://hub:${POSTGRES_PASSWORD}@127.0.0.1:15433/km_${PAIR}_rust" LISTEN="127.0.0.1:$RUST_PORT" \
   DOCUMENT_STORAGE="$files/rust/documents" STATE_DIR="$files/rust/state" BACKUP_ROOT="$files/rust/backups" MAIL_DIR="$files/rust/mail" "$binary" > "$files/log" 2>&1 & server=$!
 for port in $RUST_PORT $DJANGO_PORT; do

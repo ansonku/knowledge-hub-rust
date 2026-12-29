@@ -122,10 +122,13 @@ fn wanted(pages: &[Page], kind: Kind) -> Vec<Uuid> {
     pages.iter().flat_map(|page| &page.references).filter(|one| one.0 == kind).map(|one| one.1).collect()
 }
 
-/// 只有管理員能知道連結本的標題；對其他人來說那個連結就是打不開。
-async fn scan(app: &App, user: &User) -> Result<Value, Error> {
+/// 在主機上執行時沒有 `user`，可以看到全部。只有管理員能知道連結本的標題；對其他人來說那個連結就是打不開。
+pub async fn scan(app: &App, user: Option<&User>) -> Result<Value, Error> {
     let pool = &app.pool;
-    let allowed = documents::allowed_to(pool, user).await?;
+    let allowed = match user {
+        Some(user) => documents::allowed_to(pool, user).await?,
+        None => "TRUE",
+    };
     let mut pages = pages(app).await?;
     let sql = format!("SELECT d.id, d.title, d.is_trashed FROM documents_document d WHERE d.id = ANY($1) AND {allowed}");
     let linked: Vec<(Uuid, String, bool)> = sqlx::query_as(AssertSqlSafe(sql)).bind(wanted(&pages, Kind::Document)).fetch_all(pool).await?;
@@ -257,5 +260,5 @@ async fn kept_media(pool: &PgPool) -> sqlx::Result<Value> {
 pub async fn broken_links(State(app): State<App>, visit: Visit) -> Answer {
     let user = visit.member()?;
     documents::require_editor(&user)?;
-    web::ok(scan(&app, &user).await?)
+    web::ok(scan(&app, Some(&user)).await?)
 }

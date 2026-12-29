@@ -23,9 +23,9 @@ use serde_json::{Map, Value, json};
 use crate::{
     App,
     backup_store::{self as store, DUMP, Failure, INITIAL, Outcome, SCHEMA, Server, Source, told},
-    files, setup,
+    files, schema, setup,
     shared_state::{self, LAST_OPERATION, MAINTENANCE},
-    system,
+    system, videos,
 };
 
 /// documents/ 底下由其他容器另外掛載的資料夾。
@@ -47,12 +47,15 @@ async fn recreate_database(app: &App) -> Outcome<()> {
     .await
 }
 
-/// 把一份 SQL 交給 psql，任何一句失敗就停止。
-async fn import(app: &App, mut sql: impl Read + Send + 'static) -> Outcome<()> {
+/// 把一份 SQL 交給 psql，任何一句失敗就停止。`at_once` 時整份是一個交易，失敗就什麼都不留下。
+async fn import(app: &App, mut sql: impl Read + Send + 'static, at_once: bool) -> Outcome<()> {
     let server = Server::of(app)?;
     store::blocking(move || {
         let mut command = server.command("psql", &server.database);
         command.args(["-q", "-v", "ON_ERROR_STOP=1"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        if at_once {
+            command.arg("--single-transaction");
+        }
         let mut process = command.spawn()?;
         let mut input = process.stdin.take().ok_or(Failure::Broken("psql 沒有輸入".into()))?;
         // psql 遇到錯誤就會停止，原因在它的訊息裡。
@@ -68,12 +71,14 @@ async fn import(app: &App, mut sql: impl Read + Send + 'static) -> Outcome<()> {
 }
 
 async fn import_backup(app: &App, name: &str) -> Outcome<()> {
-    import(app, GzDecoder::new(File::open(store::path_of(app, name)?.join(DUMP))?)).await
+    import(app, GzDecoder::new(File::open(store::path_of(app, name)?.join(DUMP))?), false).await?;
+    // 較舊的備份要補上之後才有的資料表和欄位。
+    schema::prepare(app).await.map(drop)
 }
 
 /// Django 執行 migrate 時會做的事：全新資料庫的結構和一開始的資料。
-async fn import_new(app: &App) -> Outcome<()> {
-    import(app, SCHEMA.as_bytes().chain(&b"\n"[..]).chain(INITIAL.as_bytes())).await
+pub async fn import_new(app: &App) -> Outcome<()> {
+    import(app, SCHEMA.as_bytes().chain(&b"\n"[..]).chain(INITIAL.as_bytes()), true).await
 }
 
 /// 資料庫換掉之後的收尾；所有人都要重新登入。
@@ -82,7 +87,7 @@ async fn after_database(app: &App) -> Outcome<()> {
     setup::prepare(app).await.map_err(|error| Failure::Broken(error.to_string()))?;
     let videos = app.config.documents.join(MOUNTED);
     files::folder(&videos)?;
-    fs::set_permissions(&videos, Permissions::from_mode(0o750))?;
+    videos::open_folder(&app.config.documents)?;
     // 還原的資料庫裡，還有匯出當時正在進行的工作。
     sqlx::query(
         "UPDATE backups_backupjob SET status = CASE WHEN kind = 'create' AND name = ANY($1) THEN 'done' ELSE 'failed' END,
@@ -311,8 +316,8 @@ async fn check(app: &App, name: &str) -> Outcome<()> {
     if !checked.newer.is_empty() {
         return told(format!("{name} 比目前的程式新（有目前程式沒有的資料庫遷移），請先更新到備份時的版本再還原。"));
     }
-    if !checked.older.is_empty() {
-        return told(format!("{name} 比目前的程式舊，Rust 版不會更新資料庫結構，請用 Django 版還原。"));
+    if !checked.too_old.is_empty() {
+        return told(format!("{name} 太舊，無法更新到目前的資料庫結構，請用 Django 版還原。"));
     }
     Ok(())
 }

@@ -359,16 +359,41 @@ pub fn write(path: &Path, content: &[u8]) -> io::Result<()> {
     files::sync(folder)
 }
 
-/// 縮成最多 `most` 寬的 WebP；`part` 是只取原圖的這一塊（x、y、寬、高）。不會放大，動畫只取第一格。
-pub fn shrink(source: &Path, format: &str, target: &Path, most: u32, part: Option<(u32, u32, u32, u32)>) -> io::Result<()> {
+fn broken(problem: impl std::fmt::Display) -> io::Error {
+    io::Error::other(problem.to_string())
+}
+
+/// 讀取存好的圖片；動畫只取第一格。
+fn open(source: &Path, format: &str) -> io::Result<DynamicImage> {
     let format = match format {
         "png" => ImageFormat::Png,
         "jpeg" => ImageFormat::Jpeg,
         "gif" => ImageFormat::Gif,
         _ => ImageFormat::WebP,
     };
-    let broken = |problem: &dyn std::fmt::Display| io::Error::other(problem.to_string());
-    let mut image = image::load_from_memory_with_format(&fs::read(source)?, format).map_err(|error| broken(&error))?;
+    image::load_from_memory_with_format(&fs::read(source)?, format).map_err(broken)
+}
+
+/// 改變大小。圖片只能是 RGB 或 RGBA。
+fn resized(image: &DynamicImage, (width, height): (u32, u32), filter: resize::FilterType) -> io::Result<DynamicImage> {
+    let has_alpha = image.color().has_alpha();
+    let kind = if has_alpha { resize::PixelType::U8x4 } else { resize::PixelType::U8x3 };
+    let from = resize::images::ImageRef::new(image.width(), image.height(), image.as_bytes(), kind).map_err(broken)?;
+    let mut to = resize::images::Image::new(width, height, kind);
+    let options = resize::ResizeOptions::new().resize_alg(resize::ResizeAlg::Convolution(filter));
+    resize::Resizer::new().resize(&from, &mut to, &options).map_err(broken)?;
+    let pixels = to.into_vec();
+    let done = if has_alpha {
+        image::RgbaImage::from_raw(width, height, pixels).map(DynamicImage::from)
+    } else {
+        image::RgbImage::from_raw(width, height, pixels).map(DynamicImage::from)
+    };
+    done.ok_or_else(|| broken("縮小後的大小不對"))
+}
+
+/// 縮成最多 `most` 寬的 WebP；`part` 是只取原圖的這一塊（x、y、寬、高）。不會放大，動畫只取第一格。
+pub fn shrink(source: &Path, format: &str, target: &Path, most: u32, part: Option<(u32, u32, u32, u32)>) -> io::Result<()> {
+    let mut image = open(source, format)?;
     if let Some((x, y, width, height)) = part {
         image = image.crop_imm(x, y, width, height);
     }
@@ -376,22 +401,43 @@ pub fn shrink(source: &Path, format: &str, target: &Path, most: u32, part: Optio
     if image.width() > most {
         let (width, height) = (image.width(), image.height());
         let down = (f64::from(height) * f64::from(most) / f64::from(width)).round_ties_even().max(1.0) as u32;
-        let has_alpha = image.color().has_alpha();
-        let kind = if has_alpha { resize::PixelType::U8x4 } else { resize::PixelType::U8x3 };
-        let from = resize::images::ImageRef::new(width, height, image.as_bytes(), kind).map_err(|error| broken(&error))?;
-        let mut to = resize::images::Image::new(most, down, kind);
-        let options = resize::ResizeOptions::new().resize_alg(resize::ResizeAlg::Convolution(resize::FilterType::Lanczos3));
-        resize::Resizer::new().resize(&from, &mut to, &options).map_err(|error| broken(&error))?;
-        let pixels = to.into_vec();
-        let small = if has_alpha {
-            image::RgbaImage::from_raw(most, down, pixels).map(DynamicImage::from)
-        } else {
-            image::RgbImage::from_raw(most, down, pixels).map(DynamicImage::from)
-        };
-        image = small.ok_or_else(|| io::Error::other("縮小後的大小不對"))?;
+        image = resized(&image, (most, down), resize::FilterType::Lanczos3)?;
     }
-    let bytes = encode_webp(&image, 80.0).map_err(|_| io::Error::other("無法寫成 WebP"))?;
+    let bytes = encode_webp(&image, 80.0).map_err(|_| broken("無法寫成 WebP"))?;
     write(target, &bytes)
+}
+
+/// 整張圖片放進邊長 `side` 的正方形時的大小，和 Pillow 的 thumbnail 相同。不會放大。
+fn fitted((width, height): (u32, u32), side: u32) -> (u32, u32) {
+    if width <= side && height <= side {
+        return (width, height);
+    }
+    let (aspect, whole) = (f64::from(width) / f64::from(height), f64::from(side));
+    // 前後兩個整數裡，比例比較接近原圖的那一個。
+    let closer = |exact: f64, ratio: &dyn Fn(f64) -> f64| {
+        let off = |side: f64| if side == 0.0 { 0.0 } else { (aspect - ratio(side)).abs() };
+        (if off(exact.ceil()) < off(exact.floor()) { exact.ceil() } else { exact.floor() }).max(1.0) as u32
+    };
+    if aspect <= 1.0 {
+        (closer(whole * aspect, &|across| across / whole), side)
+    } else {
+        (side, closer(whole / aspect, &|down| whole / down))
+    }
+}
+
+/// 送給 ai 服務的 JPEG，最長邊 1600；以及存著的圖片是它的幾倍大。
+pub fn for_ai(source: &Path, format: &str) -> io::Result<(Vec<u8>, f64)> {
+    const SIDE: u32 = 1600;
+    let mut image = DynamicImage::from(open(source, format)?.into_rgb8());
+    let (width, size) = (image.width(), fitted((image.width(), image.height()), SIDE));
+    if size != (image.width(), image.height()) {
+        image = resized(&image, size, resize::FilterType::CatmullRom)?;
+    }
+    let mut out = Vec::new();
+    let mut encoder = jpeg_encoder::Encoder::new(&mut out, 90);
+    encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+    encoder.encode(image.as_bytes(), size.0 as u16, size.1 as u16, jpeg_encoder::ColorType::Rgb).map_err(broken)?;
+    Ok((out, f64::from(width) / f64::from(size.0)))
 }
 
 #[cfg(test)]
@@ -471,6 +517,22 @@ mod tests {
         let picture = reencode(&raw).ok().unwrap();
         let frames = WebPDecoder::new(Cursor::new(&picture.bytes)).unwrap().into_frames().collect_frames().unwrap();
         assert_eq!(frames.iter().map(|frame| frame.delay().numer_denom_ms().0).collect::<Vec<_>>(), [100, 200, 700]);
+    }
+
+    #[test]
+    fn sizes_for_the_ai_service() {
+        assert_eq!(fitted((1600, 900), 1600), (1600, 900));
+        assert_eq!(fitted((3200, 1000), 1600), (1600, 500));
+        assert_eq!(fitted((1000, 3000), 1600), (533, 1600));
+        assert_eq!(fitted((4032, 3024), 1600), (1600, 1200));
+        assert_eq!(fitted((1, 9000), 1600), (1, 1600));
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("a.png");
+        fs::write(&source, saved(&sample(2000, 500), ImageFormat::Png)).unwrap();
+        let (jpeg, scale) = for_ai(&source, "png").unwrap();
+        let image = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((image.width(), image.height(), scale), (1600, 400, 1.25));
+        assert_eq!(for_ai(&folder.path().join("b.png"), "png").unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

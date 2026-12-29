@@ -203,9 +203,9 @@ async fn check(app: &App, name: &str) -> Result<(), Stop> {
         let version = if revision.is_empty() { "備份時的版本".into() } else { format!("sha-{revision}") };
         return Err(Stop(format!("先把 .env 的 HUB_VERSION 改成 {version} 並執行 sudo ./start.sh，再還原。"), 3));
     }
-    if !checked.older.is_empty() {
-        eprintln!("!! 這份備份比目前的程式舊，缺少這些資料庫遷移：{}", checked.older.join(", "));
-        return Err(Stop("Rust 版不會更新資料庫結構，請用 Django 版還原。".into(), 1));
+    if !checked.too_old.is_empty() {
+        eprintln!("!! 這份備份太舊，缺少這些無法補上的資料庫遷移：{}", checked.too_old.join(", "));
+        return Err(Stop("請用 Django 版還原。".into(), 1));
     }
     println!("{name} 完整，可以還原。");
     Ok(())

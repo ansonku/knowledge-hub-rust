@@ -366,7 +366,7 @@ def previews(side):
         ask(public, who="訪客")
 
 
-def pixels(theirs, mine):
+def pixels(theirs, mine, most_shift=1):
     """兩邊的同一張圖片看起來要一樣：平均每個顏色差多少（0 到 255）。
 
     WebP 和 JPEG 的壓縮雜訊本來就不同，所以先縮成四分之一再比；方向、位置或顏色錯了仍然看得出來。
@@ -384,7 +384,7 @@ def pixels(theirs, mine):
                 difference = max(ImageStat.Stat(ImageChops.difference(*flat)).mean)
                 shift = max(abs(x - y) for x, y in zip(*(ImageStat.Stat(side).mean for side in flat)))
                 worst = max(worst, difference)
-                if difference > 2.5 or shift > 1:
+                if difference > 2.5 or shift > most_shift:
                     wrong += 1
                     most[name] = round(difference, 1)
     names = {pk: name for name, pk, _ in theirs.made if pk}

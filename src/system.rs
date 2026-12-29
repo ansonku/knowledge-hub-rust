@@ -10,7 +10,7 @@ use sqlx::{AssertSqlSafe, PgPool, types::Json};
 use uuid::Uuid;
 
 use crate::{
-    App, backups, comments, files, images, messaging, quota,
+    App, backups, comments, face_admin, files, images, messaging, quota,
     site::Site,
     trash,
     users::audit,
@@ -27,18 +27,6 @@ pub fn is_online(seen: Option<DateTime<Utc>>) -> bool {
 async fn count_and_bytes(pool: &PgPool, table: &str, which: &str) -> sqlx::Result<(i64, i64)> {
     let sql = format!("SELECT count(*), coalesce(sum(m.size), 0)::bigint FROM {table} m WHERE {which}");
     sqlx::query_as(AssertSqlSafe(sql)).fetch_one(pool).await
-}
-
-/// 人臉辨識服務不在 Rust 版的範圍裡，這裡只讀它回報的狀態。
-async fn faces(pool: &PgPool) -> sqlx::Result<Value> {
-    let enabled: Option<bool> = sqlx::query_scalar("SELECT enabled FROM faces_facesettings WHERE id = 1").fetch_optional(pool).await?;
-    let state: Option<(Option<DateTime<Utc>>, String)> =
-        sqlx::query_as("SELECT seen_at, ai_state FROM faces_faceservicestate WHERE id = 1").fetch_optional(pool).await?;
-    let Some((seen, ai)) = state.filter(|_| enabled == Some(true)) else {
-        return Ok(json!({ "faces_stopped": false, "ai_problem": null }));
-    };
-    let problem = Some(ai).filter(|ai| ["unreachable", "model_missing"].contains(&ai.as_str()));
-    Ok(json!({ "faces_stopped": seen.is_some() && !is_online(seen), "ai_problem": problem }))
 }
 
 /// 需要管理員注意的事。
@@ -220,13 +208,13 @@ pub async fn status(State(app): State<App>) -> Answer {
             "unused_videos": unused_videos.0, "unused_videos_bytes": unused_videos.1, "unindexed_documents": unindexed,
         },
         "config": {
-            "https": config.is_https(), "google_login": false, "smtp": config.smtp.is_some(), "mfa_key": config.has_mfa_key,
+            "https": config.is_https(), "google_login": config.google.is_some(), "smtp": config.smtp.is_some(), "mfa_key": config.has_mfa_key,
             "html_preview": config.local_html_preview, "file_limits": site.file_limits(config.max_batch), "max_batch": config.max_batch,
         },
         "maintenance": last_run(pool).await?,
         "backup": backups::health(pool).await?,
         "messaging": messaging::health(&app).await?,
-        "faces": faces(pool).await?,
+        "faces": face_admin::health(pool).await?,
     });
     report["warnings"] = json!(warnings(&report));
     web::ok(report)
@@ -247,7 +235,7 @@ async fn last_run(pool: &PgPool) -> sqlx::Result<Option<Value>> {
 }
 
 /// 之前刪不掉的檔案再試一次。
-async fn retry_deletions(app: &App) -> Result<Value, Error> {
+pub async fn retry_deletions(app: &App) -> Result<Value, Error> {
     let waiting: Vec<Uuid> = sqlx::query_scalar("SELECT document_id FROM documents_pendingdocumentdeletion").fetch_all(&app.pool).await?;
     let (mut done, mut failed) = (0, 0);
     for document in waiting {
@@ -257,7 +245,7 @@ async fn retry_deletions(app: &App) -> Result<Value, Error> {
 }
 
 /// 補上目前版本還沒有的搜尋文字。
-async fn index_missing(app: &App) -> Result<Value, Error> {
+pub async fn index_missing(app: &App) -> Result<Value, Error> {
     let waiting: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
         "SELECT v.id, d.id, v.path, d.format FROM documents_version v JOIN documents_document d ON d.current_version_id = v.id
          WHERE v.search_text IS NULL AND v.document_id = d.id",
@@ -299,8 +287,16 @@ fn present(root: &Path, pending: &HashSet<String>) -> HashSet<String> {
     found
 }
 
-/// 資料庫記錄的檔案和實際的檔案是不是一樣。只回報數量。
-pub async fn check_storage(app: &App) -> Result<Value, Error> {
+/// 資料庫記錄的檔案和實際的檔案，哪些對不起來。
+pub struct Compared {
+    pub checked: usize,
+    pub missing: Vec<String>,
+    pub unreferenced: Vec<String>,
+    /// 結束以前，不會有檔案寫入或刪除。
+    pub lock: sqlx::Transaction<'static, sqlx::Postgres>,
+}
+
+pub async fn compare_files(app: &App) -> Result<Compared, Error> {
     let mut db = app.pool.begin().await?;
     versions::lock_files(&mut db).await?;
     let expected: HashSet<String> = sqlx::query_scalar(
@@ -315,12 +311,27 @@ pub async fn check_storage(app: &App) -> Result<Value, Error> {
     let pending: HashSet<String> = pending.iter().map(Uuid::to_string).collect();
     let root = app.config.documents.clone();
     let present = files::work(move || Ok(present(&root, &pending))).await?;
-    db.commit().await?;
-    let missing = expected.difference(&present).count();
+    let sorted = |mut paths: Vec<String>| {
+        paths.sort();
+        paths
+    };
+    Ok(Compared {
+        checked: expected.len(),
+        missing: sorted(expected.difference(&present).cloned().collect()),
+        unreferenced: sorted(present.difference(&expected).cloned().collect()),
+        lock: db,
+    })
+}
+
+/// 資料庫記錄的檔案和實際的檔案是不是一樣。只回報數量。
+pub async fn check_storage(app: &App) -> Result<Value, Error> {
+    let found = compare_files(app).await?;
+    found.lock.commit().await?;
+    let missing = found.missing.len();
     if missing > 0 {
         eprintln!("檔案檢查：少了 {missing} 個檔案");
     }
-    Ok(json!({ "checked": expected.len(), "missing": missing, "unreferenced": present.difference(&expected).count() }))
+    Ok(json!({ "checked": found.checked, "missing": missing, "unreferenced": found.unreferenced.len() }))
 }
 
 fn removed((count, bytes): (usize, i64)) -> Value {

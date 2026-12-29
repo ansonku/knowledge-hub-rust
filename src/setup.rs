@@ -138,7 +138,7 @@ pub async fn prepare(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn close(app: &App, db: &mut PgConnection) -> sqlx::Result<()> {
+pub async fn close(app: &App, db: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO users_setupstate (id, code_hash, completed_at) VALUES (1, '', now())
          ON CONFLICT (id) DO UPDATE SET code_hash = '', completed_at = now()",
@@ -188,7 +188,7 @@ fn checks(app: &App) -> Value {
     let writable = folder.is_dir() && rustix::fs::access(folder, rustix::fs::Access::WRITE_OK).is_ok();
     json!({
         "https": config.is_https(), "origin": config.public_origin, "database": true, "storage_writable": writable, "disk": disk,
-        "smtp": config.smtp.is_some(), "google_login": false, "mfa_key": config.has_mfa_key,
+        "smtp": config.smtp.is_some(), "google_login": config.google.is_some(), "mfa_key": config.has_mfa_key,
     })
 }
 

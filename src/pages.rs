@@ -88,7 +88,7 @@ pub async fn show(visit: &Visit, status: StatusCode, name: &str, extra: Value) -
             None => String::new(),
         }),
         purpose => purpose(next.as_deref().unwrap_or("")),
-        providers => false,
+        providers => visit.app.config.google.is_some(),
     };
     let page = PAGES.get_template(name).and_then(|page| page.render(context! { ..extra, ..base }));
     match page {

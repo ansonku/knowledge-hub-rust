@@ -36,7 +36,7 @@ fn refuse<T>(problem: &str) -> Result<T, Error> {
     Err(Error::Invalid(json!({ "file": problem })))
 }
 
-fn path_of(app: &App, document: Uuid, image: Uuid, format: &str) -> PathBuf {
+pub fn path_of(app: &App, document: Uuid, image: Uuid, format: &str) -> PathBuf {
     app.config.documents.join(format!("images/{document}/{image}.{format}"))
 }
 
@@ -262,8 +262,7 @@ pub async fn show(State(app): State<App>, visit: Visit, Id(id): Id) -> Answer {
 /// 大小固定，所以沒有人能要求伺服器做出其他大小。
 pub async fn thumbnail(State(app): State<App>, visit: Visit, Id(id): Id) -> Answer {
     let image = find(&app, &visit, id).await?;
-    let target = thumbs_of(&app, image.document_id).join(format!("{id}.webp"));
-    small(&app, id, &image, target, THUMB_WIDTH, None).await
+    small(&app, (image.document_id, id, &image.format), "", THUMB_WIDTH, None).await
 }
 
 /// 文件的封面，只有作者選的那一塊；網址不能要求別的範圍。
@@ -273,27 +272,35 @@ pub async fn cover(State(app): State<App>, visit: Visit, Id(id): Id) -> Answer {
     let Some(crop) = crop.filter(|_| image.is_cover) else { return Err(Error::NoPage) };
     let ratio = Site::current(&app.pool).await?.cover_ratio;
     let part = covers::placed(crop, (image.width.into(), image.height.into()), &ratio);
-    let target = thumbs_of(&app, image.document_id).join(format!("{id}.cover-{}.webp", covers::crop_key(part, &ratio)));
+    let kind = format!("cover-{}", covers::crop_key(part, &ratio));
     let (x, y, width) = part;
     let part = (x as u32, y as u32, width as u32, covers::crop_height(width, &ratio) as u32);
-    small(&app, id, &image, target, COVER_WIDTH, Some(part)).await
+    small(&app, (image.document_id, id, &image.format), &kind, COVER_WIDTH, Some(part)).await
 }
 
-/// 送出縮小的圖片，第一次要求時才做出來。
-async fn small(app: &App, id: Uuid, image: &Shown, target: PathBuf, most: u32, part: Option<(u32, u32, u32, u32)>) -> Answer {
+/// 送出縮小的圖片，第一次要求時才做出來。`kind` 是哪一種裁切，縮圖是空的。
+pub async fn small(
+    app: &App,
+    (document, id, format): (Uuid, Uuid, &str),
+    kind: &str,
+    most: u32,
+    part: Option<(u32, u32, u32, u32)>,
+) -> Answer {
+    let dot = if kind.is_empty() { "" } else { "." };
+    let target = thumbs_of(app, document).join(format!("{id}{dot}{kind}.webp"));
     let name = || "thumbnail.webp".to_string();
     if !target.is_file() {
         let turn = app.pictures.acquire().await;
-        let source = path_of(app, image.document_id, id, &image.format);
-        let (from, format, to) = (source.clone(), image.format.clone(), target.clone());
-        let done = files::work(move || Ok(if to.is_file() { Ok(()) } else { pictures::shrink(&from, &format, &to, most, part) })).await?;
+        let source = path_of(app, document, id, format);
+        let (from, kind, to) = (source.clone(), format.to_string(), target.clone());
+        let done = files::work(move || Ok(if to.is_file() { Ok(()) } else { pictures::shrink(&from, &kind, &to, most, part) })).await?;
         drop(turn);
         match done {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Error::NoPage),
             Err(error) => {
                 // 無法縮小時送出原圖，總比沒有好。
                 eprintln!("無法做出圖片 {id} 的縮圖：{error}");
-                return send(source, &image.format, name()).await;
+                return send(source, format, name()).await;
             }
             Ok(()) => {}
         }
@@ -329,6 +336,13 @@ pub async fn collect_occasionally(app: &App) {
 pub const UNUSED: &str = " i.uploaded_at < $1 AND NOT EXISTS (SELECT 1 FROM documents_versionimage u WHERE u.image_id = i.id)
     AND NOT EXISTS (SELECT 1 FROM documents_document d WHERE d.cover_image_id = i.id)
     AND NOT EXISTS (SELECT 1 FROM mistakes_mistakeitem m WHERE m.image_id = i.id) ";
+
+/// 可以清掉的數量和大小，不會真的清。
+pub async fn unused(app: &App) -> sqlx::Result<(usize, i64)> {
+    let sql = format!("SELECT count(*), coalesce(sum(i.size), 0)::bigint FROM documents_documentimage i WHERE {UNUSED}");
+    let (count, size): (i64, i64) = sqlx::query_as(AssertSqlSafe(sql)).bind(chrono::Utc::now() - grace()).fetch_one(&app.pool).await?;
+    Ok((count as usize, size))
+}
 
 /// 清掉沒有使用的圖片，回傳數量和大小。
 pub async fn collect(app: &App) -> sqlx::Result<(usize, i64)> {

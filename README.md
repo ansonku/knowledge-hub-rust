@@ -4,7 +4,7 @@ Knowledge Hub 後端的 Rust 版（Axum、SQLx），目的是和 Django 版比�
 
 - **API** 以 `km/docs/docs/api/openapi.yaml` 為準，回應要和 Django 版逐字相同。
 - **資料庫結構** 和 Django 版完全相同（`schema.sql`），兩邊可以用同一份資料。
-- 不包括人臉辨識。
+- **人臉辨識** 的計算由 km 的 `ai` 服務（Python 映像檔，不修改）做，其他都在 Rust 版。
 
 ## 啟動
 
@@ -15,10 +15,11 @@ scripts/copy-dev-data.sh    # 建立自己的資料庫，並複製開發站的�
 scripts/run.sh              # http://127.0.0.1:18090，用 LISTEN 可以換位址
 ```
 
-網站以外還有兩個服務，和 Django 版一樣各自執行，需要時再開：
+網站以外還有三個服務，和 Django 版一樣各自執行，需要時再開：
 
 ```bash
 scripts/run.sh messenger       # Telegram：送出通知、接收照片和按鈕、清理留言的暫存資料
+scripts/run.sh faces           # 人臉辨識：把新圖片送給 ai 服務（用 AI_URL 指定位址，預設 http://ai:8000）
 scripts/run.sh backup-worker   # 執行管理中心排入的備份、刪除、還原和重設，以及自動備份
 ```
 
@@ -26,11 +27,25 @@ scripts/run.sh backup-worker   # 執行管理中心排入的備份、刪除、�
 - `backup-worker` 需要 `pg_dump` 和 `psql`（版本要和資料庫相同或更新），資料庫帳號要能建立和刪除資料庫。`BACKUP_ROOT` 和 `DOCUMENT_STORAGE` 要在同一個磁碟，備份才能用連結而不必複製檔案。
 - 還原和重設會換掉整個資料庫和所有文件；開始之前會先自動備份目前的狀態，失敗時自動換回來。
 
+## 用 Docker 執行
+
+```bash
+docker build -t km-rust .
+docker compose -f deploy/compose.yaml up -d --build    # 整個網站（後端、備份、Telegram、人臉辨識、km 的前端），http://localhost:18180
+```
+
+設定放在 `deploy/.env`，名稱和 km 的 `.env` 相同，至少要有 `POSTGRES_PASSWORD` 和 `DJANGO_SECRET_KEY`。
+
+映像檔也能直接換掉 km 的 `knowledge-hub-backend`：`deploy/nas/compose.yaml` 和 `start.sh` 裡的 `python manage.py …` 會轉給 km-rust 執行，不用修改。
+
+啟動時會先建立或更新資料庫結構，再補上搜尋文字、完成中斷的刪除、清掉沒有使用的檔案。資料庫的更新和 Django 版共用同一份紀錄，兩個版本可以輪流使用同一個資料庫。
+
 ## 檢查
 
 ```bash
 cargo test                                  # 單元測試
 scripts/check-schema.sh                     # 資料庫結構和 Django 相同
+scripts/save-upgrades.sh                    # Django 新增資料庫遷移時，重新產生 upgrades.sql（更新舊的資料庫時使用）
 scripts/save-initial-data.sh                # Django 的資料庫結構有變動時，重新產生 initial-data.sql（重設網站時使用）
 python3 contract-tests/compare.py           # 同一個請求的回應和 Django 相同
 python3 contract-tests/coverage.py          # 完成了多少端點，加 --missing 列出還缺的
@@ -47,7 +62,13 @@ contract-tests/connect.sh                   # AI 工具連線：同意頁、權�
 contract-tests/admin.sh                     # 網站設定和管理中心
 contract-tests/messaging.sh [photos|service]    # Telegram 設定頁和通知、傳照片、messenger 服務；連到假的 Telegram
 contract-tests/backups.sh                   # 備份頁、維護頁、首次設定時還原
-contract-tests/backup-service.sh [service|restore|reset]   # backup 指令、自動備份、還原、重設，以及兩個版本互相使用對方的備份
+contract-tests/backup-service.sh [service|restore|older|reset]   # backup 指令、自動備份、還原、重設，以及兩個版本互相使用對方的備份
+contract-tests/google.sh                    # Google 登入、綁定、解除綁定；連到假的 Google
+contract-tests/faces.sh [people|service|real]   # 人臉辨識；連到假的 ai 服務，real 用真的 km-ai 映像檔和開發站的模型
+contract-tests/commands.sh                  # 主機上的指令
+contract-tests/upgrade.sh                   # 建立和更新資料庫結構：從舊的結構開始，更新後和 Django 相同
+contract-tests/ui.sh [測試 …]                # 用真的瀏覽器操作 Vue 前端加 Rust 後端（km 的 tests/ui，加上這裡的人物頁）；不要同時啟動其他容器
+contract-tests/image.sh                     # 映像檔可以直接用在 km 的 deploy/nas/compose.yaml
 contract-tests/addresses.sh                 # 連結本的網址規則：兩萬多個樣本的結果和 Django 相同
 ```
 
@@ -62,6 +83,14 @@ contract-tests/addresses.sh                 # 連結本的網址規則：兩萬�
 ## 維護
 
 `km-rust clear-comments` 立刻清理留言的暫存資料；messenger 執行時每小時會自動做一次。
+
+其他指令和 `manage.py` 的相同，名稱用底線或連字號都可以；執行 `km-rust help` 列出全部。常用的：
+
+```bash
+km-rust create-hub-admin 使用者名稱 電子郵件            # 建立第一個管理員
+km-rust reset-hub-mfa 電子郵件 --reason 原因            # 手機和復原碼都遺失時，關閉雙因素驗證
+km-rust check-document-storage [--quarantine]        # 比對資料庫和實際的檔案
+```
 
 `km-rust backup create|list|space|info|delete|check|adopt` 和 `manage.py backup` 的用法、輸出和結束碼相同。
 
@@ -78,7 +107,7 @@ contract-tests/addresses.sh                 # 連結本的網址規則：兩萬�
 
 - 次數限制放在記憶體，重新啟動後歸零（Django 版放在資料庫）。
 - `/api/` 底下找不到網址時，HTML 外觀比較簡單；`OPTIONS` 回 405，不提供 Django REST framework 的說明。
-- 還沒有 Google 登入：行為和 Django 版沒有設定 `GOOGLE_CLIENT_ID` 時相同，已綁定的帳號也還不能在這裡解除綁定。
+- 人臉辨識讀不到圖片時，失敗的原因用中文寫（「找不到檔案」「檔案已損壞」），Django 版是 Python 的錯誤名稱。
 - 雙因素驗證頁會顯示啟用日期和上次使用的時間；Django 版的範本取錯欄位，這兩項一直是空的。
 - 所有帳號頁面都不讓瀏覽器快取；Django 版只有一部分頁面這樣做。
 - 每日瀏覽數以 America/Chicago 換日，和 Django 版目前的行為相同（它沒有設定 `TIME_ZONE`）。
@@ -90,7 +119,8 @@ contract-tests/addresses.sh                 # 連結本的網址規則：兩萬�
 - 公開留言取得代號的網址，id 格式錯誤而且方法不對時回 405，Django 版回 404。
 - 換權杖時網址帶了查詢參數的錯誤回應多了 `Cache-Control: no-store`；拒絕的網頁一律不讓瀏覽器快取。
 - 一個連線勾選的書依加入的順序列出；Django 版沒有規定順序。
-- 還原只接受資料庫遷移和程式完全相同的備份。Django 版可以還原較舊的備份再更新結構，Rust 版沒有資料庫遷移，會拒絕並說明原因。
+- 可以更新 2026-12-01（第一版備份功能）之後的資料庫和備份；更早的會拒絕，要先用 Django 版更新一次。
+- 隔離區 `quarantine/` 只有執行程式的帳號能讀；Django 版的資料夾其他人也能列出檔名。
 - 沒有預期到的錯誤（例如沒有權限寫入），說明文字的細節和 Django 版不同。
 - 篩選操作紀錄時，同時指定成員和文件類的分類會得到空的列表；Django 版會出現 500。
 - 送出訊息時 Bot token 剛好失效，messenger 會留著訊息等恢復；Django 版的服務會結束，靠 Docker 重新啟動。

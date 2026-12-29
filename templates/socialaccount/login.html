@@ -1,0 +1,16 @@
+{% extends "allauth/layouts/base.html" %}
+
+{% block head_title %}登入{% endblock %}
+{% block content %}
+{% if is_connect %}
+  <h1>連接 Google</h1>
+  <p>您即將連結來自 Google 的新第三方帳戶。</p>
+{% else %}
+  <h1>透過 Google 登入</h1>
+  <p>您即將使用來自 Google 的第三方帳號登入。</p>
+{% endif %}
+  <form method="post">
+    {{ csrf_input }}
+    <button type="submit">繼續</button>
+  </form>
+{% endblock %}

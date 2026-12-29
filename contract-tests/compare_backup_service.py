@@ -44,7 +44,8 @@ class Service(Media):
         return f"INSERT INTO messaging_telegramlink ({', '.join(cells)}) SELECT {', '.join(cells.values())} FROM users_user WHERE username = 'rt-admin'"
 
     def plain(self, text):
-        text = NAME.sub(lambda m: f"{m[1]}-T{self.stamps.setdefault(m[2], len(self.stamps))}", text)
+        # 連種類一起編號：兩份不同種類的備份可能在同一秒完成。
+        text = NAME.sub(lambda m: f"{m[1]}-T{self.stamps.setdefault(m[0], len(self.stamps))}", text)
         text = re.sub(r'\.trash-\d{8}-\d{6}', ".trash-X", text)
         text = re.sub(r'("(?:db_bytes|frees_bytes|used_bytes|disk_total_bytes|disk_free_bytes|free_bytes|need_bytes)": ?)\d+', r"\1N", text)
         return super().plain(text)
@@ -323,6 +324,26 @@ def rolling_back(side):
     side.disk("換回後")
 
 
+def older(side):
+    """備份來自較舊的版本：還原之後要更新到現在的結構。"""
+    side.start()
+    side.cli("create")
+    name, raw = "full-20230201-000000", (FILES / "old.sql.gz").read_bytes()
+    folder = side.fake(name, side.held()[-1], migrations=(FILES / "old.migrations").read_text().split(),
+                       database={"file": "db.sql.gz", "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
+    (folder / "db.sql.gz").unlink()
+    (folder / "db.sql.gz").write_bytes(raw)
+    side.cli("list")
+    side.cli("check", name)
+    side.do("POST", f"{B}{name}/restore", {"confirm": name, "password": WORD})
+    side.finished()
+    side.operation("還原較舊的備份")
+    signed_in(side)
+    for path in ("/api/site/", "/api/documents/", "/api/categories/", "/api/articles/", "/api/admin/comments/"):
+        side.do("GET", path)
+    changed(side, "還原之後照常使用")
+
+
 def interrupted(side):
     """服務在還原或重設到一半時停止。"""
     pre = side.held()[-1]
@@ -417,6 +438,8 @@ if __name__ == "__main__":
         _, _, wrong = both(Service, service, automatic)
     elif sys.argv[1] == "restore":
         _, _, wrong = both(Service, restoring, rolling_back, interrupted)
+    elif sys.argv[1] == "older":
+        _, _, wrong = both(Service, older)
     else:
         theirs, mine, wrong = both(Service, resetting, wizard, emptied)
         wrong += exchanged(theirs, mine)

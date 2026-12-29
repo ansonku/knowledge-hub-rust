@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     django::{self, Signer},
+    google,
     input::is_email,
     mail, members, mfa, notices,
     pages::{self, Field, error_list, html},
@@ -150,6 +151,14 @@ pub async fn require_recent(visit: &Visit) -> Result<(), Error> {
     }
 }
 
+/// 剛才確認身分用的是目前該用的方式：有雙因素驗證就要用驗證碼。
+pub async fn confirmed_with_current_factor(visit: &Visit, user: &User) -> sqlx::Result<bool> {
+    let factor = if user.totp(&visit.app.pool).await?.is_some() { "mfa" } else { "password" };
+    let latest = records(visit, user.id).pop().unwrap_or_default();
+    let is_recent = latest["at"].as_f64().is_some_and(|at| unix_time() - at < RECENT_SECONDS);
+    Ok(is_recent && latest["reauthenticated"] == true && latest["method"] == factor)
+}
+
 fn suspend(visit: &Visit, page: &str) -> Response {
     if visit.is_post() {
         let request = json!({
@@ -175,6 +184,8 @@ async fn resume(visit: &Visit) -> Answer {
             ("/accounts/2fa/totp/activate/", _) => mfa::activate_submit(visit).await,
             ("/accounts/2fa/totp/deactivate/", _) => mfa::deactivate_submit(visit).await,
             ("/accounts/2fa/recovery-codes/regenerate/", _) => mfa::regenerate_submit(visit).await,
+            ("/accounts/google/connect/", _) => google::connect_submit(visit).await,
+            ("/accounts/3rdparty/", _) => google::connections_submit(visit).await,
             _ => Ok(redirect(&url)),
         };
     }
@@ -341,16 +352,33 @@ async fn find_login(visit: &Visit, email: &str, password: &str) -> Result<Option
     Ok(disabled)
 }
 
+/// 用已經綁定的 Google 帳號登入；之後的步驟和密碼登入相同。
+pub async fn begin_social_login(visit: &Visit, user: User, target: Option<String>) -> Answer {
+    let uid: Option<String> = sqlx::query_scalar(
+        "SELECT uid FROM socialaccount_socialaccount WHERE user_id = $1 AND provider = 'google' ORDER BY last_login DESC LIMIT 1",
+    )
+    .bind(user.id)
+    .fetch_optional(&visit.app.pool)
+    .await?;
+    record(visit, user.id, "socialaccount", &[("provider", json!("google")), ("uid", json!(uid))]);
+    admit(visit, user, None, target).await
+}
+
 async fn begin_login(visit: &Visit, user: User, email: &str) -> Answer {
     record(visit, user.id, "password", &[("email", json!(email))]);
     // 0 代表關閉瀏覽器就登出。
     let remember = visit.form().get("remember").is_some_and(|value| value != "false" && value != "False");
     visit.put("_session_expiry", json!(if remember { 14 * 24 * 60 * 60 } else { 0 }));
+    let target = next(visit);
+    admit(visit, user, Some(email), target).await
+}
+
+/// 確認過是誰之後：停用的帳號不能登入，有雙因素驗證的要輸入驗證碼。
+async fn admit(visit: &Visit, user: User, email: Option<&str>, target: Option<String>) -> Answer {
     if !user.is_active {
         return Ok(redirect("/accounts/inactive/"));
     }
     visit.put(LOGIN_HASH, json!(user.session_hash(&visit.app.config.secret_key)));
-    let target = next(visit);
     if user.totp(&visit.app.pool).await?.is_none() || mfa::is_trusted(visit, &user).await? {
         return finish_login(visit, user.id, target).await;
     }
@@ -478,11 +506,6 @@ pub async fn signup(visit: Visit) -> Answer {
     pages::page(&visit, "account/signup_closed.html", context! {}).await
 }
 
-pub async fn connections(visit: Visit) -> Answer {
-    required(&visit)?;
-    pages::page(&visit, "socialaccount/connections.html", context! {}).await
-}
-
 pub async fn social_error(visit: Visit) -> Answer {
     pages::show(&visit, StatusCode::UNAUTHORIZED, "socialaccount/authentication_error.html", context! {}).await
 }
@@ -492,13 +515,6 @@ pub async fn social_cancelled(visit: Visit) -> Answer {
 }
 
 pub async fn unavailable(visit: Visit) -> Answer {
-    pages::missing(&visit).await
-}
-
-/// 還沒有 Google 登入：和 Django 版沒有設定 GOOGLE_CLIENT_ID 時相同。
-pub async fn google_connect(visit: Visit) -> Answer {
-    required(&visit)?;
-    require_recent(&visit).await?;
     pages::missing(&visit).await
 }
 

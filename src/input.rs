@@ -487,7 +487,11 @@ impl<'a> Fields<'a> {
             return None;
         }
         let text = match self.given(name, !optional)? {
-            Value::Number(number) => number.to_string(),
+            // 超過 64 位元的整數會被讀成小數。
+            Value::Number(number) => match number.as_f64().filter(|size| number.is_f64() && size.abs() >= 1e19) {
+                Some(size) => format!("{size:.0}"),
+                None => number.to_string(),
+            },
             Value::String(text) => text.trim().to_string(),
             _ => String::new(),
         };
@@ -497,6 +501,28 @@ impl<'a> Fields<'a> {
             (Some(number), Some((least, _))) if number < least => format!("請確認輸入值大於或等於 {least}。"),
             (Some(number), Some((_, most))) if number > most => format!("請確認輸入值小於或等於 {most}。"),
             (Some(number), _) => return Some(number),
+        };
+        self.fail(name, &[&problem]);
+        None
+    }
+
+    /// 小數。
+    pub fn decimal(&mut self, name: &str, (least, most): (f64, f64), required: bool) -> Option<f64> {
+        let given = match self.given(name, required)? {
+            Value::Number(number) => number.as_f64(),
+            Value::Bool(flag) => Some(f64::from(u8::from(*flag))),
+            Value::String(text) if text.chars().count() > 1000 => {
+                self.fail(name, &["字串長度太長。"]);
+                return None;
+            }
+            Value::String(text) => text.trim().parse().ok(),
+            _ => None,
+        };
+        let problem = match given.filter(|number| !number.is_nan()) {
+            None => "請輸入有效的數字。".to_string(),
+            Some(number) if number < least => format!("請確認輸入值大於或等於 {least:?}。"),
+            Some(number) if number > most => format!("請確認輸入值小於或等於 {most:?}。"),
+            Some(number) => return Some(number),
         };
         self.fail(name, &[&problem]);
         None

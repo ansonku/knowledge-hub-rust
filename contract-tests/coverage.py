@@ -1,4 +1,4 @@
-"""對照 km 的 API 文件（openapi.yaml），列出 Rust 版還缺哪些端點。不包括人臉辨識。
+"""對照 km 的 API 文件（openapi.yaml），列出 Rust 版還缺哪些端點。
 
 只送 OPTIONS：Rust 版會用 405 和 Allow 標頭回報有哪些方法，所以不會動到資料。
 用法：python3 contract-tests/coverage.py [--missing]
@@ -30,8 +30,6 @@ def allowed(path):
 paths = json.loads(SPEC.read_text(encoding="utf-8").split("window.SPEC.paths = ")[1].rstrip().rstrip(";"))
 done, missing = collections.Counter(), collections.defaultdict(list)
 for path, item in paths.items():
-    if "/faces/" in path:
-        continue
     found = allowed(path)
     for method in METHODS & set(item):
         group = (item[method].get("tags") or ["其他"])[0]
@@ -40,7 +38,7 @@ for path, item in paths.items():
         else:
             missing[group].append(f"{method.upper():6} {path}")
 total = sum(done.values()) + sum(map(len, missing.values()))
-print(f"已完成 {sum(done.values())} / {total} 個端點（不含人臉辨識）")
+print(f"已完成 {sum(done.values())} / {total} 個端點")
 for group in sorted(set(done) | set(missing)):
     print(f"  {group}：{done[group]} / {done[group] + len(missing[group])}")
     if "--missing" in sys.argv:

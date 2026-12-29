@@ -17,7 +17,8 @@ docker compose up -d --wait db >/dev/null 2>&1
 for name in km_setup_django km_setup_rust; do
   sql -d postgres -c "DROP DATABASE IF EXISTS $name WITH (FORCE)" -c "CREATE DATABASE $name" 2>/dev/null
 done
-docker compose exec -T db pg_dump -U hub -d hub --schema-only --no-owner > "$files/schema.sql"
+# 帶著更新紀錄，否則 Rust 版會認為這不是它能用的資料庫。
+{ docker compose exec -T db pg_dump -U hub -d hub --schema-only --no-owner; docker compose exec -T db pg_dump -U hub -d hub --data-only -t django_migrations; } > "$files/schema.sql"
 for name in km_setup_django km_setup_rust; do sql -d "$name" < "$files/schema.sql" >/dev/null & done; wait
 
 docker run -d --name km-rust-setup-django --network km-rust_default -p 127.0.0.1:18094:8000 \

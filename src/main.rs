@@ -1,9 +1,10 @@
-//! Knowledge Hub 後端的 Rust 版。API 與 Django 版相同，不含人臉辨識。
+//! Knowledge Hub 後端的 Rust 版。API 與 Django 版相同；人臉辨識的計算由 km 的 ai 服務做。
 
 mod accounts;
 mod activity;
 mod addresses;
 mod admin;
+mod ai;
 mod backup_command;
 mod backup_schedule;
 mod backup_store;
@@ -11,6 +12,7 @@ mod backup_worker;
 mod backups;
 mod chat;
 mod collections;
+mod commands;
 mod comment_review;
 mod comment_rules;
 mod comments;
@@ -20,8 +22,13 @@ mod covers;
 mod css;
 mod django;
 mod documents;
+mod face_admin;
+mod face_index;
+mod face_service;
+mod faces;
 mod files;
 mod gallery_block;
+mod google;
 mod images;
 mod input;
 mod limits;
@@ -42,6 +49,7 @@ mod notices;
 mod oauth;
 mod pages;
 mod passwords;
+mod people;
 mod photo_dates;
 mod pictures;
 mod preview;
@@ -52,6 +60,7 @@ mod reading;
 mod reading_copy;
 mod registering;
 mod restore;
+mod schema;
 mod setup;
 mod setup_restore;
 mod shared_state;
@@ -137,12 +146,12 @@ pub fn routes(app: App) -> Router {
         .route("/accounts/2fa/totp/activate/", get(mfa::activate).post(mfa::activate))
         .route("/accounts/2fa/totp/deactivate/", get(mfa::deactivate).post(mfa::deactivate))
         .route("/accounts/2fa/recovery-codes/regenerate/", get(mfa::regenerate).post(mfa::regenerate))
-        .route("/accounts/3rdparty/", get(accounts::connections))
+        .route("/accounts/3rdparty/", get(google::connections).post(google::connections))
         .route("/accounts/3rdparty/login/cancelled/", get(accounts::social_cancelled))
         .route("/accounts/3rdparty/login/error/", get(accounts::social_error))
-        .route("/accounts/google/connect/", post(accounts::google_connect))
-        .route("/accounts/google/login/", any(accounts::unavailable))
-        .route("/accounts/google/login/callback/", any(accounts::unavailable))
+        .route("/accounts/google/connect/", any(google::connect))
+        .route("/accounts/google/login/", any(google::login))
+        .route("/accounts/google/login/callback/", any(google::callback))
         .route("/accounts/google/login/token/", any(accounts::unavailable))
         .route("/accounts/email/", any(accounts::unavailable))
         .route("/accounts/password/set/", any(accounts::unavailable))
@@ -179,10 +188,25 @@ pub fn routes(app: App) -> Router {
         .route("/api/admin/comments/settings/", get(comment_review::settings).put(comment_review::update_settings))
         .route("/api/admin/comments/{id}/reply/", post(comment_review::reply))
         .route("/api/documents/{id}/comments-enabled/", put(comment_review::document_switch));
+    let people = Router::new()
+        .route("/api/admin/faces/", get(face_admin::show).put(face_admin::update).delete(face_admin::delete))
+        .route("/api/admin/faces/download/", post(face_admin::download))
+        .route("/api/admin/faces/reprocess/", post(face_admin::reprocess))
+        .route("/api/faces/status/", get(people::status))
+        .route("/api/faces/people/", get(people::list))
+        .route("/api/faces/people/{id}/", get(people::show).patch(people::update).delete(people::delete))
+        .route("/api/faces/people/{id}/merge/", post(people::merge))
+        .route("/api/faces/people/{id}/photos/", get(people::photos))
+        .route("/api/faces/people/{id}/faces/", get(people::faces_of))
+        .route("/api/faces/people/{id}/similar/", post(people::similar))
+        .route("/api/faces/jobs/{id}/", get(people::job))
+        .route("/api/faces/unnamed/", get(people::unnamed))
+        .route("/api/faces/together/", get(people::together))
+        .route("/api/faces/faces/", post(people::act));
     let admin = Router::new().route("/api/users/", get(members::list)).route("/api/users/{id}/", get(members::detail));
     let accounts = accounts
         .merge(api(Need::Anyone, false, open.merge(public_comments)))
-        .merge(api(Need::Admin, false, comment_admin))
+        .merge(api(Need::Admin, false, comment_admin.merge(people)))
         .merge(api(Need::Anyone, true, Router::new().route("/api/setup/", get(setup::status))))
         .merge(api(Need::Member, true, Router::new().route("/api/auth/me", get(members::me).patch(members::update_me))))
         .merge(api(Need::Admin, true, admin))
@@ -303,7 +327,7 @@ pub fn routes(app: App) -> Router {
         .route("/api/videos/{id}/", get(videos::show));
     let links = api(Need::Member, false, links)
         .merge(api(Need::Editor, false, taxonomy))
-        .merge(api(Need::Admin, false, merging))
+        .merge(api(Need::Admin, false, merging.route("/api/faces/faces/{id}/crop/", get(people::crop))))
         .merge(api(Need::Anyone, false, media))
         .layer(DefaultBodyLimit::disable());
     let health = Router::new().route("/api/health", get(health)).method_not_allowed_fallback(web::method_not_allowed);
@@ -337,10 +361,16 @@ async fn health(State(app): State<App>) -> Response {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // manage.py 的指令名稱用底線，兩種寫法都可以。
+    let command = arguments.first().map(|name| name.replace('_', "-"));
     let config = Config::from_env()?;
+    if command.as_deref() == Some("health") {
+        std::process::exit(tokio::task::spawn_blocking(move || commands::health(&config.listen)).await?);
+    }
     // 資料庫暫時連不上也能啟動，/api/health 會回 503。
     let pool = PgPoolOptions::new().max_connections(10).acquire_timeout(Duration::from_secs(5)).connect_lazy(&config.database_url)?;
-    if std::env::args().nth(1).as_deref() == Some("clear-comments") {
+    if command.as_deref() == Some("clear-comments") {
         println!("清掉 {} 則留言", comments::purge(&pool).await?);
         return Ok(());
     }
@@ -353,12 +383,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config: Arc::new(config),
         views: Arc::new(Limiter::new(120, Duration::from_secs(3600))),
     };
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    match arguments.first().map(String::as_str) {
+    match command.as_deref() {
         None => {}
         Some("messenger") => {
             return tokio::select! {
                 result = messenger::run(app) => result.map_err(|error| format!("{error:?}").into()),
+                () = stop() => Ok(()),
+            };
+        }
+        Some("faces") => {
+            return tokio::select! {
+                result = face_service::run(app) => result.map_err(|error| format!("{error:?}").into()),
                 () = stop() => Ok(()),
             };
         }
@@ -369,13 +404,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
         }
         Some("backup") => std::process::exit(backup_command::run(&app, &arguments[1..]).await),
-        Some(other) => return Err(format!("沒有這個指令：{other}（可以用 messenger、backup-worker、backup、clear-comments）").into()),
+        Some(name) => std::process::exit(commands::run(&app, name, &arguments[1..]).await),
+    }
+    // 先更新資料庫再開放連線。連不上資料庫，或正在還原時，先啟動再繼續試。
+    match commands::start(&app).await {
+        Ok(()) => {}
+        Err(backup_store::Failure::Told(problem)) => return Err(problem.into()),
+        Err(backup_store::Failure::Broken(problem)) => {
+            eprintln!("還沒有完成啟動的準備，稍後再試：{problem}");
+            let app = app.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    match commands::start(&app).await {
+                        Ok(()) => return println!("已完成啟動的準備"),
+                        Err(problem) => eprintln!("還沒有完成啟動的準備，稍後再試：{}", problem.text()),
+                    }
+                }
+            });
+        }
     }
     let listener = tokio::net::TcpListener::bind(&app.config.listen).await?;
     println!("已啟動：http://{}", app.config.listen);
-    if let Err(error) = setup::prepare(&app).await {
-        eprintln!("無法確認首次設定的狀態：{error}");
-    }
     axum::serve(listener, router(app).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop()).await?;
     Ok(())
 }
