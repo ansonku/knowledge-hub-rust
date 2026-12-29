@@ -55,6 +55,8 @@ contract-tests/addresses.sh                 # 連結本的網址規則：兩萬�
 
 `documents.sh`、`media.sh`、`comments.sh`、`mistakes.sh`、`linkbooks.sh`、`connect.sh`、`admin.sh`、`messaging.sh`、`backups.sh` 和 `backup-service.sh` 各自用複製出來的資料，可以同時執行；要先建立一次測試帳號，再設定 `KEEP_ACCOUNTS=1`，否則後開始的會讓先開始的登出。
 
+`bench/run.sh` 比較兩個版本的速度和記憶體（約 8 分鐘，先執行 `cargo build --release`）。用暫時複製的資料，測的時候不要執行其他程式。
+
 `BASE_URL` 指定 Rust 版的位址，`REFERENCE_URL` 指定 Django 的位址。`compare.py` 會大量讀取，但不會寫入資料。
 
 ## 維護
