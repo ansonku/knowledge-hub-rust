@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # 用真的瀏覽器操作 Vue 前端加 Rust 版後端：執行 km 的 tests/ui 和這裡的 ui/，網站是 deploy/compose.yaml 啟動的暫時一份，測完刪除。
 #   contract-tests/ui.sh [測試 …]      預設全部；先執行 docker build -t km-rust .
+# KM_BACKEND 指定用來建立測試帳號的 Django 映像檔，預設是這台電腦的 km-backend。
 # 同時執行兩份時，用 UI_PORT 和 UI_PROJECT 分開。截圖放在 UI_OUT。
 set -euo pipefail
 cd "$(dirname "$0")/.."
-root="$PWD" km="$(realpath ../km)" port="${UI_PORT:-18097}" project="${UI_PROJECT:-kmrustui}"
+root="$PWD" km="$(realpath ../km)" port="${UI_PORT:-18097}" project="${UI_PROJECT:-kmrustui}" django="${KM_BACKEND:-km-backend}"
 source "$km/scripts/playwright.sh"
 tests=("$@")
 if ((!$#)); then
@@ -31,15 +32,15 @@ for role in admin editor viewer; do echo "$role uitest-$role@example.test $passw
 printf 'services:\n  faces:\n    environment:\n      AI_URL: http://%s-ai:8000/ui\n' "$project" > "$work/ai.yaml"
 fetch_playwright
 step "啟動暫時的網站"
-compose up -d --wait --wait-timeout 120 db backend nginx >/dev/null 2>&1
+compose up -d --wait --wait-timeout 120 db backend nginx > "$work/up.log" 2>&1 || { tail -n 40 "$work/up.log"; compose logs --no-color --tail 40; exit 1; }
 # 測試帳號由 Django 建立在同一個資料庫裡，也順便確認它認得 Rust 版建立的結構。
 set -a; . "$work/env"; set +a
 manage=(docker run --rm -i --network "${project}_default" -e POSTGRES_HOST=db -e POSTGRES_DB=hub -e POSTGRES_USER=hub -e POSTGRES_PASSWORD -e DJANGO_SECRET_KEY
-  -e UI_PASSWORD="$password" km-backend python manage.py)
+  -e UI_PASSWORD="$password" "$django" python manage.py)
 "${manage[@]}" migrate --check
 "${manage[@]}" shell < "$km/tests/ui/fixtures.py"
 if [[ " ${tests[*]} " == *" people "* ]]; then
-  docker run -d --name "$project-ai" --network "${project}_default" -v "$root/contract-tests:/contract:ro" km-backend python /contract/fake_ai.py 0.0.0.0 8000 >/dev/null
+  docker run -d --name "$project-ai" --network "${project}_default" -v "$root/contract-tests:/contract:ro" "$django" python /contract/fake_ai.py 0.0.0.0 8000 >/dev/null
   # 兩張照片裡有同一個人。
   docker exec -i "$project-ai" python - <<'PY'
 import base64, json, math, random, struct, time, urllib.request

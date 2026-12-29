@@ -31,14 +31,34 @@ scripts/run.sh backup-worker   # 執行管理中心排入的備份、刪除、�
 
 ```bash
 docker build -t km-rust .
-docker compose -f deploy/compose.yaml up -d --build    # 整個網站（後端、備份、Telegram、人臉辨識、km 的前端），http://localhost:18180
+docker compose -f deploy/compose.yaml up -d --build    # 整個網站（後端、備份、Telegram、人臉辨識、km 的前端），http://localhost:18090
 ```
 
 設定放在 `deploy/.env`，名稱和 km 的 `.env` 相同，至少要有 `POSTGRES_PASSWORD` 和 `DJANGO_SECRET_KEY`。
 
+映像檔只有編譯好的執行檔（網頁範本和資料庫結構也包在裡面），沒有原始碼。
+
 映像檔也能直接換掉 km 的 `knowledge-hub-backend`：`deploy/nas/compose.yaml` 和 `start.sh` 裡的 `python manage.py …` 會轉給 km-rust 執行，不用修改。
 
 啟動時會先建立或更新資料庫結構，再補上搜尋文字、完成中斷的刪除、清掉沒有使用的檔案。資料庫的更新和 Django 版共用同一份紀錄，兩個版本可以輪流使用同一個資料庫。
+
+## 部署到 NAS 或 VPS
+
+主機只需要 Docker 和 `deploy/nas/` 裡的兩個檔案，不需要原始碼。用法和 km 的 `start.sh` 相同：
+
+```bash
+sudo ./start.sh          # 第一次：問公開網址、產生 .env 和密鑰、下載並啟動；之後：匯出資料庫、更新、重新啟動
+sudo ./start.sh status   # 版本、服務、最近的部署
+sudo ./start.sh stop
+sudo ./start.sh backup | backup-list | backup-restore 名稱 | backup-export 名稱 資料夾 | backup-import 檔案 | reset
+```
+
+- 後端用 `ghcr.io/ansonku/knowledge-hub-rust`，版本由 `.env` 的 `HUB_VERSION` 決定（`main` 或 `sha-<commit>`）；前端和 `ai` 用 km 發布的映像檔，版本由 `HUB_WEB_VERSION` 決定。
+- 預設的名稱（`knowledge-hub-rust`）、埠（18090）和網段都和 km 不同，兩個版本可以在同一台主機執行，資料各自獨立。開發時 `scripts/run.sh` 和比對測試也預設用 18090，在同一台電腦要用 `LISTEN`、`BASE_URL` 或 `HUB_PORT` 錯開。
+- 要把 km 的資料搬過來：在 km 執行 `backup-export`，在這裡執行 `backup-import` 和 `backup-restore`。`.env` 的 `MFA_ENCRYPTION_KEY` 和 `DJANGO_SECRET_KEY` 要和 km 相同，否則雙因素驗證和 Telegram bot 的設定會無法解密。
+- 映像檔如果是私人的，主機要先登入：`sudo docker login ghcr.io`，密碼用有 `read:packages` 權限的 token。
+
+CI（`.github/workflows/checks.yml`）在開 PR 時檢查格式、clippy、單元測試，並建立映像檔、用 `start.sh` 實際安裝一次。合併到 `main` 後，同樣的檢查在 Intel／AMD 和 ARM 主機都通過才發布映像檔。兩種情況都會再執行瀏覽器測試（`ui.sh`），目前沒過也不擋發布。
 
 ## 檢查
 
@@ -69,6 +89,7 @@ contract-tests/commands.sh                  # 主機上的指令
 contract-tests/upgrade.sh                   # 建立和更新資料庫結構：從舊的結構開始，更新後和 Django 相同
 contract-tests/ui.sh [測試 …]                # 用真的瀏覽器操作 Vue 前端加 Rust 後端（km 的 tests/ui，加上這裡的人物頁）；不要同時啟動其他容器
 contract-tests/image.sh                     # 映像檔可以直接用在 km 的 deploy/nas/compose.yaml
+contract-tests/deploy.sh                    # 用 deploy/nas/start.sh 安裝、更新、備份、還原、匯出匯入、重設（CI 也會執行）
 contract-tests/addresses.sh                 # 連結本的網址規則：兩萬多個樣本的結果和 Django 相同
 ```
 

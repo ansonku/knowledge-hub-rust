@@ -10,7 +10,7 @@ x-database: &database
   POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?在 .env 設定 POSTGRES_PASSWORD}
   DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?在 .env 設定 DJANGO_SECRET_KEY}
   MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:-}
-  PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:${HUB_PORT:-18180}}
+  PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:${HUB_PORT:-18090}}
   TIME_ZONE: ${TIME_ZONE:-}
 
 services:
@@ -57,6 +57,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "km-rust", "health"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
 
   backup:
     image: km-rust
@@ -73,8 +78,6 @@ services:
       - state_data:/srv/deploy/state
       # 備份的名稱用主機的時間。
       - /etc/localtime:/etc/localtime:ro
-    healthcheck:
-      disable: true
     depends_on:
       backend:
         condition: service_healthy
@@ -89,8 +92,6 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     volumes:
       - document_data:/var/lib/knowledge-hub/documents
-    healthcheck:
-      disable: true
     depends_on:
       backend:
         condition: service_healthy
@@ -114,8 +115,6 @@ services:
       <<: *database
     volumes:
       - document_data:/var/lib/knowledge-hub/documents:ro
-    healthcheck:
-      disable: true
     depends_on:
       backend:
         condition: service_healthy
@@ -126,7 +125,7 @@ services:
       dockerfile: nginx/Dockerfile
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${HUB_PORT:-18180}:80"
+      - "127.0.0.1:${HUB_PORT:-18090}:80"
     # 只掛載影片：後端檢查權限之後，由 nginx 送出檔案。
     volumes:
       - type: volume

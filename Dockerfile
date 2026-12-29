@@ -17,6 +17,7 @@ COPY deploy/python /usr/local/bin/python
 # 映像檔是從哪個 commit 建立的，寫進每一份備份。
 ARG REVISION=""
 ENV HUB_REVISION=$REVISION LISTEN=0.0.0.0:8000
+LABEL org.opencontainers.image.revision=$REVISION
 USER hub
-HEALTHCHECK --interval=5s --timeout=4s --retries=12 CMD ["km-rust", "health"]
+# 健康檢查寫在 compose.yaml：同一個映像檔也執行沒有網頁的 backup、messenger 和 faces。
 CMD ["km-rust"]

@@ -1,0 +1,127 @@
+name: 檢查與發布
+# 開 PR 時檢查；合併到 main 以後再檢查一次，通過就發布映像檔。只改說明文件時不執行。
+# 和 Django 版的比對（contract-tests 的其他腳本）需要開發站的資料，在開發的電腦執行。
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md']
+  pull_request:
+    paths-ignore: ['**/*.md']
+  workflow_dispatch:
+
+# PR 有新的 commit 時，停止前一次的檢查。main 會發布映像檔，每一次都要跑完。
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      # 和 Dockerfile 用同一個版本的 Rust。
+      - name: 安裝 Rust
+        run: |
+          version="$(sed -n 's/^FROM rust:\([0-9.]*\).*/\1/p' Dockerfile)"
+          rustup toolchain install "$version" --profile minimal --component clippy,rustfmt
+          rustup default "$version"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-${{ runner.os }}-${{ hashFiles('Dockerfile', 'Cargo.lock') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  # 建立映像檔，並用 deploy/nas/start.sh 安裝、更新、備份、還原和重設。
+  # PR 只測 amd64；main 兩種 CPU 都在各自的主機上建立和測試，通過後上傳同一份映像檔。
+  image:
+    needs: rust
+    strategy:
+      matrix:
+        arch: ${{ fromJSON(github.event_name == 'pull_request' && '["amd64"]' || '["amd64", "arm64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: km-rust:ci
+          provenance: false
+          build-args: REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+      - run: sudo env IMAGE=km-rust:ci REVISION="$GITHUB_SHA" bash contract-tests/deploy.sh
+      - name: 上傳
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag km-rust:ci "$image:sha-${GITHUB_SHA::12}-${{ matrix.arch }}"
+          docker push "$image:sha-${GITHUB_SHA::12}-${{ matrix.arch }}"
+
+  # 用真的瀏覽器操作 Vue 前端加 Rust 版後端。測試和前端取自 km 的 main，所以 km 的變動也可能讓這裡失敗。
+  # 還沒列入 publish 的 needs：沒過會顯示出來，但先不擋發布，等穩定以後再改。
+  ui:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: 取得 km
+        run: git clone -q --depth 1 https://github.com/ansonku/knowledge-hub.git ../km
+      - uses: docker/setup-buildx-action@v3
+      # image 已經建立過，這裡直接用快取。
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: km-rust:latest
+          provenance: false
+          build-args: REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=amd64
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/knowledge-hub/playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-1
+      - run: bash contract-tests/ui.sh
+        env:
+          KM_BACKEND: ghcr.io/ansonku/knowledge-hub-backend:main
+          UI_OUT: ${{ runner.temp }}/ui
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: ${{ runner.temp }}/ui
+          retention-days: 7
+
+  # 兩種 CPU 的映像檔合成一個標籤：sha-<commit> 和 main。
+  publish:
+    needs: image
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}" tag="sha-${GITHUB_SHA::12}"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker buildx imagetools create -t "$image:main" -t "$image:$tag" "$image:$tag-amd64" "$image:$tag-arm64"
+          docker buildx imagetools inspect "$image:$tag" | tee inspect.txt
+          grep -q 'linux/amd64' inspect.txt
+          grep -q 'linux/arm64' inspect.txt

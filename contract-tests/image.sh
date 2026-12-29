@@ -22,7 +22,8 @@ PUBLIC_ORIGIN=http://localhost:18099
 EOF
 as_root 'cd /work && mkdir -p documents backups/site state postgres && chown -R 999:2101 documents backups state && chmod 755 /work'
 compose up -d --wait --wait-timeout 90 db backend >/dev/null 2>&1 || { compose logs backend; exit 1; }
-compose up -d --no-deps backup messenger faces >/dev/null 2>&1
+# --wait：start.sh 也會等所有服務，沒有網頁的服務不能被判定為不正常。
+compose up -d --no-deps --wait --wait-timeout 40 backup messenger faces >/dev/null 2>&1 || { compose ps -a; exit 1; }
 echo "啟動完成，backend 是 $(docker inspect --format '{{.State.Health.Status}}' "$(compose ps -q backend)")"
 run() { compose exec -T "$@" </dev/null; }
 run backend python manage.py check_document_storage | grep -x 'Checked 0 committed version and image files.'
