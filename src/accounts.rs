@@ -127,7 +127,7 @@ fn clear_login(visit: &Visit) {
 }
 
 /// 再次確認身分的頁面：有開雙因素驗證就只能用驗證碼。
-async fn confirm_page(visit: &Visit, user: &User) -> Result<&'static str, Error> {
+pub async fn confirm_page(visit: &Visit, user: &User) -> Result<&'static str, Error> {
     if user.totp(&visit.app.pool).await?.is_some() {
         Ok("/accounts/2fa/reauthenticate/")
     } else if django::usable(&user.password) {

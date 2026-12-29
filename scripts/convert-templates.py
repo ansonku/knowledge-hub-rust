@@ -3,7 +3,7 @@ import pathlib
 import re
 
 root = pathlib.Path(__file__).resolve().parents[1]
-source, target = root.parent / "km/backend/users/templates", root / "templates"
+sources, target = [root.parent / f"km/backend/{app}/templates" for app in ("users", "linkbooks")], root / "templates"
 URLS = {
     "account_login": "/accounts/login/", "account_logout": "/accounts/logout/", "account_reset_password": "/accounts/password/reset/",
     "account_reauthenticate": "/accounts/reauthenticate/", "mfa_index": "/accounts/2fa/", "mfa_reauthenticate": "/accounts/2fa/reauthenticate/",
@@ -20,10 +20,15 @@ RULES = [
     (r"\{\{ ((?:form\.\w+|field))\.errors \}\}", r"{{ \1.errors_html }}"),
     (r'\|date:("[^"]*")', r"|date(\1)"),
     (r"\{\{ field.help_text\|safe \}\}", "{{ field.help_text }}"),
+    (r"\{\{ (form\.(?:request|scopes|days)) \}\}", r"{{ \1.html }}"),
+    (r"\|default_if_none:''", ""),
+    (r"link\.(\d)", r"link[\1]"),
     (r"forloop\.counter", "loop.index"),
     (r"form\.as_p", "form.as_p"),
 ]
-for path in sorted(source.rglob("*.html")):
+for source, path in ((source, path) for source in sources for path in sorted(source.rglob("*.html"))):
+    if path.name == "inactive.html":  # Django 版實際顯示的是 allauth 自己的那一頁
+        continue
     text = path.read_text(encoding="utf-8")
     for pattern, replacement in RULES:
         text = re.sub(pattern, replacement, text)

@@ -106,7 +106,8 @@ pub fn reading_minutes(sample: &str, total_length: i64) -> i64 {
     ((total_length as f64 / per_minute).ceil() as i64).max(1)
 }
 
-fn fold(text: &str) -> String {
+/// 比較名稱用，不分大小寫。
+pub fn fold(text: &str) -> String {
     caseless::default_case_fold_str(text)
 }
 

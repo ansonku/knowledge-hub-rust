@@ -8,4 +8,4 @@ trap 'rm -f "$HTML_CASES"' EXIT
 sed "s/^rng = .*/rng = random.Random(${1:-7})/" contract-tests/html_cases.py |
   docker compose --profile reference exec -T django python manage.py shell -c "import sys; exec(sys.stdin.read())" |
   sed -n 's/^CASES//p' > "$HTML_CASES"
-cargo test --quiet same_as_django -- --ignored --nocapture
+cargo test --quiet reading_copy::tests::same_as_django -- --ignored --nocapture

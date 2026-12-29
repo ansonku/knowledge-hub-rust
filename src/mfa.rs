@@ -75,6 +75,44 @@ pub async fn check_code(visit: &Visit, user: &User, code: &str, recovery: bool) 
     Ok(Ok(totp.id))
 }
 
+/// 沒有確認身分的原因。
+pub enum Refused {
+    TooMany,
+    Wrong(&'static str),
+}
+
+impl Refused {
+    pub fn text(&self) -> &'static str {
+        match self {
+            Refused::TooMany => "嘗試次數太多，請稍後再試。",
+            Refused::Wrong(text) => text,
+        }
+    }
+}
+
+/// 重要的操作之前確認是本人：有開雙因素驗證的用驗證碼，其他的用密碼。這裡不收復原碼。
+pub async fn confirm(visit: &Visit, user: &User, code: &str, password: &str) -> Result<Result<(), Refused>, Error> {
+    let (limits, config) = (&visit.app.limits, &visit.app.config);
+    let key = format!("mfa-auth-user-{}", user.id);
+    if limits.attempt(&visit.address, &key).is_none() {
+        return Ok(Err(Refused::TooMany));
+    }
+    if let Some(totp) = user.totp(&visit.app.pool).await? {
+        let secret = config
+            .mfa
+            .decrypt(totp.data["secret"].as_str().unwrap_or(""))
+            .ok_or(Error::Broken("無法解開驗證器的密鑰，請檢查 MFA_ENCRYPTION_KEY"))?;
+        let code: String = code.split_whitespace().collect();
+        if !django::totp_is_valid(&secret, &code) || !limits.used_codes.first((user.id, code)) {
+            return Ok(Err(Refused::Wrong("驗證碼不正確。")));
+        }
+    } else if !django::check_password(password, &user.password).await {
+        return Ok(Err(Refused::Wrong("密碼不正確。")));
+    }
+    limits.clear_attempts(&visit.address, &key);
+    Ok(Ok(()))
+}
+
 // ---- 記住這台裝置 ----------------------------------------------------------------------------
 
 /// 改密碼、換驗證器或登出所有裝置之後都會不同，記住的裝置就失效。

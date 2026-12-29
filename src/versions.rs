@@ -170,18 +170,26 @@ async fn lock_content(db: &mut PgConnection, sha256: &str) -> sqlx::Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(key).execute(db).await.map(drop)
 }
 
-async fn insert_document(db: &mut PgConnection, user: &User, title: &str, format: &str, changes: &Changes) -> sqlx::Result<Uuid> {
+async fn insert_document(
+    db: &mut PgConnection,
+    user: &User,
+    title: &str,
+    format: &str,
+    presentation: &str,
+    changes: &Changes,
+) -> sqlx::Result<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO documents_document (id, title, format, category_id, created_by_id, is_trashed, created_at, updated_at,
             presentation, html_mode, gallery_layout, comments_enabled)
-         VALUES ($1, $2, $3, $4, $5, false, clock_timestamp(), clock_timestamp(), 'article', 'static', '', true)",
+         VALUES ($1, $2, $3, $4, $5, false, clock_timestamp(), clock_timestamp(), $6, 'static', '', true)",
     )
     .bind(id)
     .bind(title)
     .bind(format)
     .bind(changes.category.flatten())
     .bind(user.id)
+    .bind(presentation)
     .execute(&mut *db)
     .await?;
     documents::set_tags(db, id, changes.tags.as_deref().unwrap_or(&[])).await?;
@@ -257,7 +265,7 @@ pub async fn add_document(app: &App, user: &User, changes: Changes, form: Upload
         return Err(duplicate());
     }
     let title: String = changes.title.clone().unwrap_or_else(|| files::split_name(&filename).0.chars().take(240).collect());
-    let document = insert_document(&mut db, user, &title, &format, &changes).await?;
+    let document = insert_document(&mut db, user, &title, &format, "article", &changes).await?;
     let new = New { document, number: 1, format: &format, filename: &filename, note: &form.note, source: "upload", from: None };
     publish(app, &mut db, user, staged, new).await?;
     db.commit().await?;
@@ -272,7 +280,8 @@ fn markdown_filename(title: &str) -> String {
     format!("{}.md", if name.is_empty() { "document" } else { &name })
 }
 
-pub async fn create_markdown(app: &App, user: &User, changes: Changes) -> Result<Uuid, Error> {
+/// `presentation` 是哪一種文件：文章、錯題本或連結本。
+pub async fn create_markdown(app: &App, user: &User, changes: Changes, presentation: &str) -> Result<Uuid, Error> {
     let title = changes.title.as_deref().unwrap_or("");
     let title = title.split(text::is_space).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
     if title.is_empty() {
@@ -282,7 +291,7 @@ pub async fn create_markdown(app: &App, user: &User, changes: Changes) -> Result
     let staged = files::work(move || Staged::from_bytes(&root, content.as_bytes(), "md")).await?;
     let mut db = app.pool.begin().await?;
     lock_content(&mut db, &staged.sha256).await?;
-    let document = insert_document(&mut db, user, &title, "md", &changes).await?;
+    let document = insert_document(&mut db, user, &title, "md", presentation, &changes).await?;
     let filename = markdown_filename(&title);
     let new = New { document, number: 1, format: "md", filename: &filename, note: "", source: "create", from: None };
     publish(app, &mut db, user, staged, new).await?;

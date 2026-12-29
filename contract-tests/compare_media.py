@@ -394,8 +394,9 @@ def pixels(theirs, mine):
     return wrong
 
 
-PARTS = {"reading": (reading, previews), "writing": (prepare, uploading)}
-theirs, mine, wrong = both(Media, *PARTS[sys.argv[1]])
-sizes = [sum(int(row) for row in sql(SIDES[side.base][1], f"SELECT size FROM documents_documentimage WHERE id::text = ANY('{{{','.join(pk for _, pk, _ in side.made if pk)}}}')").split()) for side in (theirs, mine)]
-mine.made and print(f"樣本圖片的總大小：Django {sizes[0]:,}、Rust {sizes[1]:,} 位元組")
-sys.exit(bool(wrong + pixels(theirs, mine)))
+if __name__ == "__main__":
+    PARTS = {"reading": (reading, previews), "writing": (prepare, uploading)}
+    theirs, mine, wrong = both(Media, *PARTS[sys.argv[1]])
+    sizes = [sum(int(row) for row in sql(SIDES[side.base][1], f"SELECT size FROM documents_documentimage WHERE id::text = ANY('{{{','.join(pk for _, pk, _ in side.made if pk)}}}')").split()) for side in (theirs, mine)]
+    mine.made and print(f"樣本圖片的總大小：Django {sizes[0]:,}、Rust {sizes[1]:,} 位元組")
+    sys.exit(bool(wrong + pixels(theirs, mine)))

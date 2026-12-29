@@ -106,6 +106,10 @@ impl IntoResponse for Error {
     }
 }
 
+pub fn reply(status: StatusCode, body: Value) -> Response {
+    (status, Json(body)).into_response()
+}
+
 pub fn ok(body: Value) -> Answer {
     Ok(Json(body).into_response())
 }

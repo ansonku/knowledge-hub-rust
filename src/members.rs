@@ -7,7 +7,7 @@ use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use crate::{
-    App, accounts, django,
+    App, accounts, connections, django,
     input::{Body, Fields, is_email},
     mail, pages,
     publication::{like, page_number},
@@ -396,6 +396,7 @@ async fn apply(
                 .bind(role.name())
                 .execute(&mut *db)
                 .await?;
+            connections::stop_for_former_admin(db, user.id).await?;
             audit(db, "role_changed", user.id, Some(actor), json!({ "old_role": user.role.name(), "role": role.name() })).await?;
             letter("Knowledge Hub 角色變更", format!("你的角色已變更為 {}。", role.label()))
         }
@@ -406,6 +407,7 @@ async fn apply(
             let enable = action == "enable";
             sqlx::query("UPDATE users_user SET is_active = $2 WHERE id = $1").bind(user.id).bind(enable).execute(&mut *db).await?;
             user.revoke_sessions(db).await?;
+            connections::stop_for_former_admin(db, user.id).await?;
             audit(db, if enable { "enabled" } else { "disabled" }, user.id, Some(actor), json!({})).await?;
             let text = if enable { "你的帳號已重新啟用。" } else { "你的帳號已停用。" };
             Some(Letter { to: user.email, subject: "Knowledge Hub 帳號狀態", body: text.into() })

@@ -120,6 +120,11 @@ impl Signer {
         Signer { key: secret.into(), salt: "django.core.signing.Signer", timed: false }
     }
 
+    /// 開始寫留言時發給訪客的代號。
+    pub fn comments(secret: &str) -> Self {
+        Signer { key: secret.into(), salt: "comments.token", timed: true }
+    }
+
     fn signature(&self, value: &str) -> String {
         URL_SAFE_NO_PAD.encode(salted_hmac(&format!("{}signer", self.salt), value, &self.key))
     }

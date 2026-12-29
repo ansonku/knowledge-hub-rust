@@ -22,6 +22,7 @@ use crate::{
     input::Input,
     pictures, quota,
     site::Site,
+    users::User,
     versions, videos,
     visit::Visit,
     web::{self, Answer, Error, Id},
@@ -51,8 +52,8 @@ pub fn grace() -> Duration {
 // ---- 上傳 ----------------------------------------------------------------------------------
 
 #[derive(FromRow)]
-struct Stored {
-    id: Uuid,
+pub struct Stored {
+    pub id: Uuid,
     format: String,
     width: i32,
     height: i32,
@@ -73,9 +74,16 @@ pub async fn upload(State(app): State<App>, visit: Visit, Id(document): Id, requ
     app.limits.images.check(&user.id.to_string()).map_err(Error::Throttled)?;
     documents::require_editor(&user)?;
     let Some(upload) = Input::read(&app, request).await?.file else { return refuse("請選擇圖片。") };
+    let (stored, is_new) = add(&app, &user, document, upload).await?;
+    collect_occasionally(&app).await;
+    uploaded(stored.payload(), is_new)
+}
+
+/// 重新編碼後存進文件；同一張已經有了就沿用，第二個值是 false。
+pub async fn add(app: &App, user: &User, document: Uuid, upload: files::Upload) -> Result<(Stored, bool), Error> {
     documents::require(&app.pool, VISIBLE, document).await?;
     let site = Site::current(&app.pool).await?;
-    quota::check_space(&app, &site, upload.size as i64).await?;
+    quota::check_space(app, &site, upload.size as i64).await?;
     if upload.size > site.image_mb() as u64 * 1024 * 1024 {
         return refuse(&format!("圖片超過上限 {} MB。", site.image_mb()));
     }
@@ -114,7 +122,7 @@ pub async fn upload(State(app): State<App>, visit: Visit, Id(document): Id, requ
         None => {
             // 先有檔案才有資料，資料就不會指到不存在的檔案。
             let id = Uuid::new_v4();
-            let path = path_of(&app, document, id, picture.format);
+            let path = path_of(app, document, id, picture.format);
             let (target, bytes) = (path.clone(), picture.bytes);
             let size = bytes.len() as i64;
             files::work(move || Ok(pictures::write(&target, &bytes)?)).await?;
@@ -148,8 +156,7 @@ pub async fn upload(State(app): State<App>, visit: Visit, Id(document): Id, requ
         }
     };
     db.commit().await?;
-    collect_occasionally(&app).await;
-    uploaded(stored.payload(), is_new)
+    Ok((stored, is_new))
 }
 
 /// 文件的每一張圖片，包括貼上但還沒有儲存的。

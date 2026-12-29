@@ -2,8 +2,13 @@
 
 mod accounts;
 mod activity;
+mod addresses;
 mod collections;
+mod comment_review;
+mod comment_rules;
+mod comments;
 mod config;
+mod connections;
 mod covers;
 mod css;
 mod django;
@@ -12,11 +17,17 @@ mod files;
 mod images;
 mod input;
 mod limits;
+mod linkbook_api;
+mod linkbooks;
 mod links;
 mod mail;
 mod markup;
+mod mcp;
 mod members;
 mod mfa;
+mod mistakes;
+mod notices;
+mod oauth;
 mod pages;
 mod passwords;
 mod photo_dates;
@@ -27,6 +38,7 @@ mod publishing;
 mod quota;
 mod reading;
 mod reading_copy;
+mod registering;
 mod setup;
 mod site;
 mod taxonomy;
@@ -46,7 +58,7 @@ use axum::{
     http::StatusCode,
     middleware,
     response::{IntoResponse, Response},
-    routing::{any, get, post, put},
+    routing::{any, delete, get, patch, post, put},
 };
 use serde_json::json;
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -117,7 +129,14 @@ pub fn routes(app: App) -> Router {
         .route("/accounts/email/", any(accounts::unavailable))
         .route("/accounts/password/set/", any(accounts::unavailable))
         .method_not_allowed_fallback(web::method_not_allowed)
+        .route("/identity/o/authorize", any(oauth::authorize))
         .layer(middleware::from_fn_with_state(app.clone(), visit::page));
+    let accounts = accounts.route("/api/connect/mcp", any(mcp::endpoint));
+    let connect = Router::new()
+        .route("/identity/o/api/token", any(oauth::token))
+        .route("/identity/o/api/revoke", any(oauth::revoke))
+        .route("/.well-known/oauth-protected-resource/api/connect/mcp", any(oauth::protected_resource))
+        .route("/.well-known/oauth-authorization-server", any(oauth::server_metadata));
     let api = |need, csrf_cookie, router: Router<App>| {
         let gate = Gate { app: app.clone(), need, csrf_cookie };
         router.method_not_allowed_fallback(web::method_not_allowed).layer(middleware::from_fn_with_state(gate, visit::api))
@@ -126,9 +145,22 @@ pub fn routes(app: App) -> Router {
         .route("/api/site/", get(site::settings))
         .route("/api/setup/verify", post(setup::verify))
         .route("/api/setup/complete", post(setup::complete));
+    let public_comments = Router::new()
+        .route("/api/public/articles/{id}/comments/", get(comments::comments).post(comments::comments))
+        .route("/api/public/articles/{id}/comments/token/", post(comments::token))
+        .route("/api/public/comments/{id}/", delete(comments::own_comment));
+    let comment_admin = Router::new()
+        .route("/api/admin/comments/", get(comment_review::list))
+        .route("/api/admin/comments/summary/", get(comment_review::summary))
+        .route("/api/admin/comments/actions/", post(comment_review::actions))
+        .route("/api/admin/comments/undo/", post(comment_review::undo))
+        .route("/api/admin/comments/settings/", get(comment_review::settings).put(comment_review::update_settings))
+        .route("/api/admin/comments/{id}/reply/", post(comment_review::reply))
+        .route("/api/documents/{id}/comments-enabled/", put(comment_review::document_switch));
     let admin = Router::new().route("/api/users/", get(members::list)).route("/api/users/{id}/", get(members::detail));
     let accounts = accounts
-        .merge(api(Need::Anyone, false, open))
+        .merge(api(Need::Anyone, false, open.merge(public_comments)))
+        .merge(api(Need::Admin, false, comment_admin))
         .merge(api(Need::Anyone, true, Router::new().route("/api/setup/", get(setup::status))))
         .merge(api(Need::Member, true, Router::new().route("/api/auth/me", get(members::me).patch(members::update_me))))
         .merge(api(Need::Admin, true, admin))
@@ -155,6 +187,16 @@ pub fn routes(app: App) -> Router {
         .route("/api/me/recent/", get(documents::recent))
         .route("/api/trash/", get(trash::list))
         .route("/api/trash/{id}/restore/", post(trash::restore))
+        .route("/api/mistakes/", get(mistakes::overview))
+        .route("/api/mistakes/find/", get(mistakes::find))
+        .route("/api/mistakes/books/", post(mistakes::create))
+        .route("/api/mistakes/books/{id}/", get(mistakes::show))
+        .route("/api/mistakes/books/{id}/items/", post(mistakes::add))
+        .route("/api/mistakes/books/{id}/order/", put(mistakes::reorder))
+        .route("/api/mistakes/items/{id}/", get(mistakes::item).patch(mistakes::item).delete(mistakes::item))
+        .route("/api/mistakes/items/{id}/learned/", put(mistakes::learned))
+        .route("/api/mistakes/items/{id}/photo/", post(mistakes::photo))
+        .route("/api/mistakes/items/{id}/restore/", post(mistakes::restore))
         .route("/api/read/nav/", get(reading::nav))
         .route("/api/read/articles/", get(reading::articles))
         .route("/api/read/articles/{id}/", get(reading::article));
@@ -171,9 +213,29 @@ pub fn routes(app: App) -> Router {
         .route("/api/documents/{id}/publication/", get(publishing::manage).post(publishing::manage).delete(publishing::manage))
         .route("/api/documents/{id}/public-views/", get(publishing::document_views))
         .route("/api/trash/{id}/delete/", post(trash::delete))
+        .route("/api/admin/mistakes/", get(mistakes::settings).put(mistakes::settings))
+        .route("/api/admin/linkbooks/", get(linkbook_api::settings).put(linkbook_api::settings))
         .route("/api/admin/public-overview/", get(publishing::overview))
         .route("/api/admin/featured/", get(publishing::featured).put(publishing::featured));
+    let linkbooks = Router::new()
+        .route("/api/linkbooks/", get(linkbook_api::overview).post(linkbook_api::overview))
+        .route("/api/linkbooks/search/", get(linkbook_api::search))
+        .route("/api/linkbooks/shelf/", get(linkbook_api::shelf))
+        .route("/api/linkbooks/{id}/", get(linkbook_api::book))
+        .route("/api/linkbooks/{id}/items/", post(linkbook_api::new_item))
+        .route("/api/linkbooks/{id}/check/", post(linkbook_api::check))
+        .route("/api/linkbooks/{id}/import/", post(linkbook_api::import))
+        .route("/api/linkbooks/{id}/groups/", put(linkbook_api::groups))
+        .route("/api/linkbooks/connections/", get(connections::list))
+        .route("/api/linkbooks/connections/{id}/", patch(connections::update).delete(connections::remove))
+        .route("/api/linkbooks/connections/{id}/stop/", post(connections::stop))
+        .route("/api/linkbooks/items/change/", post(linkbook_api::change_many))
+        .route("/api/linkbooks/items/remove/", post(linkbook_api::remove_many))
+        .route("/api/linkbooks/items/restore/", post(linkbook_api::restore_many))
+        .route("/api/linkbooks/items/{id}/", get(linkbook_api::item).patch(linkbook_api::item).delete(linkbook_api::item))
+        .route("/api/linkbooks/items/{id}/restore/", post(linkbook_api::restore));
     let library = api(Need::Member, false, library)
+        .merge(api(Need::HiddenAdmin, false, linkbooks))
         .merge(api(Need::Admin, false, managed))
         // 上傳的大小由每種檔案自己的上限決定。
         .layer(DefaultBodyLimit::disable());
@@ -205,6 +267,7 @@ pub fn routes(app: App) -> Router {
         .merge(library)
         .layer(middleware::from_fn(web::never_cache))
         .merge(links)
+        .merge(connect)
         .route("/preview/{token}/", any(preview::show))
         .merge(health)
         .with_state(app)
@@ -228,6 +291,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     // 資料庫暫時連不上也能啟動，/api/health 會回 503。
     let pool = PgPoolOptions::new().max_connections(10).acquire_timeout(Duration::from_secs(5)).connect_lazy(&config.database_url)?;
+    if std::env::args().nth(1).as_deref() == Some("clear-comments") {
+        println!("清掉 {} 則留言", comments::purge(&pool).await?);
+        return Ok(());
+    }
     let listener = tokio::net::TcpListener::bind(&config.listen).await?;
     println!("已啟動：http://{}", config.listen);
     let app = App {
@@ -238,11 +305,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config: Arc::new(config),
         views: Arc::new(Limiter::new(120, Duration::from_secs(3600))),
     };
+    tokio::spawn(clean_up(app.pool.clone()));
     if let Err(error) = setup::prepare(&app).await {
         eprintln!("無法確認首次設定的狀態：{error}");
     }
     axum::serve(listener, router(app).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop()).await?;
     Ok(())
+}
+
+/// 每小時清掉刪除滿一天的留言（Django 版由 messenger 服務做）。
+async fn clean_up(pool: PgPool) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        if let Err(error) = comments::purge(&pool).await {
+            eprintln!("無法清理留言：{error}");
+        }
+    }
 }
 
 /// Ctrl+C 或 docker stop：先處理完手上的請求再結束。

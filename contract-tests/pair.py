@@ -85,16 +85,21 @@ class Side:
 
     def tables(self):
         """每個表的內容，新的 id 和時間換成固定的字；自動編號的 id 不比。"""
-        found = {}
-        for table in sql(self.database, "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1").split():
-            if table not in LATER:
-                rows = [json.loads(line) for line in sql(self.database, f"SELECT row_to_json(t) FROM {table} t").splitlines()]
-                for row in rows:
-                    if isinstance(row.get("id"), int):
-                        row.pop("id")
-                    for key in ("last_login", "session_version", "password"):
-                        row.pop(key, None)
-                found[table] = sorted(self.plain(json.dumps(row, ensure_ascii=False)) for row in rows)
+        names = [name for name in sql(self.database, "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1").split() if name not in LATER]
+        found = {name: [] for name in names}
+        # 一次讀完，比每個表各連線一次快很多。
+        for line in sql(self.database, ";".join(f"SELECT '{name} ' || row_to_json(t) FROM {name} t" for name in names)).split("\n"):
+            if line:
+                name, _, raw = line.partition(" ")
+                row = json.loads(raw)
+                if isinstance(row.get("id"), int):
+                    row.pop("id")
+                for key in ("last_login", "session_version", "password"):
+                    row.pop(key, None)
+                # 網址的雜湊值兩邊本來就要相同，不必編號。
+                key = row.pop("url_key", "")
+                found[name].append(self.plain(json.dumps(row, ensure_ascii=False)) + key)
+        found = {name: sorted(rows) for name, rows in found.items()}
         return found
 
     def stored(self):
@@ -123,7 +128,9 @@ def compare(name, theirs, mine):
             at = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
             if wrong <= int(os.environ.get("SHOW", 25)):
                 print(f"✗ {name} {what}\n    Django …{a[max(0, at - 100):at + 150]!r}\n    Rust   …{b[max(0, at - 100):at + 150]!r}")
-    assert len(theirs) == len(mine), (name, len(theirs), len(mine))
+    if len(theirs) != len(mine):
+        print(f"✗ {name} 步驟數 {len(mine)}，應為 {len(theirs)}")
+        wrong += 1
     return wrong
 
 

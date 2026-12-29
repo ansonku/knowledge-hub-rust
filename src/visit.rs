@@ -8,7 +8,7 @@ use std::{
 
 use axum::{
     body::to_bytes,
-    extract::{ConnectInfo, FromRequestParts, Request, State},
+    extract::{ConnectInfo, FromRequestParts, RawPathParams, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Parts},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -305,6 +305,11 @@ impl Visit {
     }
 
     pub fn set_cookie(&self, name: &str, value: &str, max_age: Option<i64>, http_only: bool) {
+        self.set_cookie_at("/", name, value, max_age, http_only);
+    }
+
+    /// 只在 `path` 底下送出的 cookie。
+    pub fn set_cookie_at(&self, path: &str, name: &str, value: &str, max_age: Option<i64>, http_only: bool) {
         let mut cookie = format!("{name}={value}");
         if let Some(seconds) = max_age {
             let expires = (Utc::now() + Duration::seconds(seconds)).format("%a, %d %b %Y %H:%M:%S GMT");
@@ -316,7 +321,7 @@ impl Visit {
         if let Some(seconds) = max_age {
             cookie += &format!("; Max-Age={seconds}");
         }
-        cookie += "; Path=/; SameSite=Lax";
+        cookie += &format!("; Path={path}; SameSite=Lax");
         if self.app.config.is_https() {
             cookie += "; Secure";
         }
@@ -620,6 +625,8 @@ pub enum Need {
     /// 成員可以看，Editor 和 Admin 才能改。
     Editor,
     Admin,
+    /// 同上，但對其他人來說沒有這個網址。
+    HiddenAdmin,
 }
 
 #[derive(Clone)]
@@ -633,6 +640,14 @@ pub struct Gate {
 /// JSON API：登入時檢查 CSRF，再檢查權限，最後才看方法是否存在。順序和 Django REST framework 相同。
 pub async fn api(State(gate): State<Gate>, request: Request, next: Next) -> Response {
     let (mut parts, body) = request.into_parts();
+    // 連結本和公開留言的 id 寫法不對就是沒有這個網址，不論是誰、用什麼方法；其他的先檢查權限。
+    let is_id = |raw: &str| Uuid::parse_str(raw).is_ok_and(|id| id.to_string() == raw);
+    if matches!(gate.need, Need::HiddenAdmin | Need::Anyone)
+        && let Ok(params) = RawPathParams::from_request_parts(&mut parts, &()).await
+        && params.iter().any(|(_, value)| !is_id(value))
+    {
+        return web::no_such_page();
+    }
     let visit = match Visit::start(gate.app, &parts, Query::of(None)).await {
         Ok(visit) => visit,
         Err(error) => return Error::from(error).into_response(),
@@ -645,6 +660,7 @@ pub async fn api(State(gate): State<Gate>, request: Request, next: Next) -> Resp
         Some(reason) => Err(Error::Denied(format!("CSRF Failed: {reason}"))),
         None => match (gate.need, &user) {
             (Need::Anyone, _) => Ok(()),
+            (Need::HiddenAdmin, user) if user.as_ref().is_none_or(|user| user.role != Role::Admin) => Err(Error::NoPage),
             (_, None) => Err(Error::SignedOut),
             (Need::Member, Some(_)) => Ok(()),
             (Need::Editor, Some(user))
@@ -654,7 +670,7 @@ pub async fn api(State(gate): State<Gate>, request: Request, next: Next) -> Resp
             }
             (Need::Editor, Some(_)) => Ok(()),
             (Need::Admin, Some(user)) if user.role != Role::Admin => Err(Error::Forbidden),
-            (Need::Admin, Some(user)) => match user.must_set_up_mfa(&visit.app.pool).await {
+            (Need::Admin | Need::HiddenAdmin, Some(user)) => match user.must_set_up_mfa(&visit.app.pool).await {
                 Ok(false) => Ok(()),
                 Ok(true) => Err(Error::MfaRequired),
                 Err(error) => Err(error.into()),

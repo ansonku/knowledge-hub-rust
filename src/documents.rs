@@ -405,12 +405,18 @@ pub async fn index(State(app): State<App>, visit: Visit, request: Request) -> An
 pub async fn new_markdown(State(app): State<App>, visit: Visit, request: Request) -> Answer {
     let user = visit.member()?;
     require_editor(&user)?;
-    let input = Input::read(&app, request).await?;
+    let changes = read_new(&app, request).await?;
+    let id = versions::create_markdown(&app, &user, changes, "article").await?;
+    created(payload(&app, &user, id).await?)
+}
+
+/// 新文件的標題、集合和標籤。
+pub async fn read_new(app: &App, request: Request) -> Result<Changes, Error> {
+    let input = Input::read(app, request).await?;
     let mut fields = input.fields();
     let changes = Changes::read(&app.pool, &mut fields, true).await?;
     fields.done()?;
-    let id = versions::create_markdown(&app, &user, changes).await?;
-    created(payload(&app, &user, id).await?)
+    Ok(changes)
 }
 
 // ---- 一份文件 ------------------------------------------------------------------------------

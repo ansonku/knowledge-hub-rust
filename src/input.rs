@@ -43,10 +43,7 @@ impl<S: Send + Sync> FromRequest<S> for Body {
                 let query = Query::of(std::str::from_utf8(&bytes).ok());
                 Ok(Body(query.pairs().map(|(name, value)| (name.to_string(), json!(value))).collect()))
             }
-            _ => {
-                let text = format!("Unsupported media type \"{kind}\" in request.");
-                Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, axum::Json(json!({ "detail": text }))).into_response().into())
-            }
+            _ => Err(unsupported(&kind)),
         }
     }
 }
@@ -78,6 +75,24 @@ impl Input {
         let Ok(bytes) = to_bytes(request.into_body(), MOST_BYTES).await else { return Err(too_large()) };
         let form = Query::of(std::str::from_utf8(&bytes).ok()).pairs().map(|(name, value)| (name.into(), value.into())).collect();
         Ok(Input::form(form, None))
+    }
+
+    /// 只收 JSON 的網址；空的內容當成沒有任何欄位。
+    pub async fn read_json(app: &App, request: Request) -> Result<Input, Error> {
+        let kind = request.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("").to_string();
+        let name = kind.split(';').next().unwrap_or("").trim().to_lowercase();
+        let is_empty = request.headers().get(header::CONTENT_LENGTH).is_none_or(|length| length == "0")
+            && !request.headers().contains_key(header::TRANSFER_ENCODING);
+        if name != "application/json" && !is_empty {
+            return Err(unsupported(&kind));
+        }
+        let Body(data) = Body::from_request(request, app).await?;
+        Ok(Input { data, form: None, file: None })
+    }
+
+    /// 查詢參數。
+    pub fn query(query: &Query) -> Input {
+        Input::form(query.pairs().map(|(name, value)| (name.into(), value.into())).collect(), None)
     }
 
     fn form(form: Vec<(String, String)>, file: Option<Upload>) -> Input {
@@ -119,6 +134,17 @@ impl Input {
         Ok(Input::form(form, file))
     }
 
+    /// 不論怎麼送來，都當成 JSON 的值檢查。
+    pub fn plain_fields(&self) -> Fields<'_> {
+        Fields::of(&self.data)
+    }
+
+    /// 拿掉空字串。
+    pub fn without_blanks(mut self) -> Input {
+        self.data.retain(|_, value| value != "");
+        self
+    }
+
     pub fn fields(&self) -> Fields<'_> {
         Fields { data: &self.data, form: self.form.as_deref(), errors: Map::new() }
     }
@@ -133,6 +159,11 @@ impl Input {
         };
         fields.fail("file", &[problem]);
     }
+}
+
+fn unsupported(kind: &str) -> Error {
+    let text = format!("Unsupported media type \"{kind}\" in request.");
+    (StatusCode::UNSUPPORTED_MEDIA_TYPE, axum::Json(json!({ "detail": text }))).into_response().into()
 }
 
 fn too_large() -> Error {
@@ -329,6 +360,10 @@ impl<'a> Fields<'a> {
         Fields { data, form: None, errors: Map::new() }
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.data.contains_key(name)
+    }
+
     pub fn fail(&mut self, name: &str, problems: &[&str]) {
         self.errors.insert(name.into(), json!(problems));
     }
@@ -513,6 +548,48 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// 至少一個、最多 `most` 個，內容還沒有檢查。
+    pub fn values(&mut self, name: &str, most: usize) -> Option<Vec<Value>> {
+        let list = self.list(name, true)?;
+        if list.is_empty() {
+            self.fail(name, &["Ensure this field has at least 1 elements."]);
+        } else if list.len() > most {
+            self.fail(name, &[&format!("Ensure this field has no more than {most} elements.")]);
+        } else {
+            return Some(list);
+        }
+        None
+    }
+
+    /// 一串資料，每一個用 `read` 檢查。
+    pub fn each<T>(
+        &mut self,
+        name: &str,
+        required: bool,
+        least: usize,
+        most: usize,
+        read: impl Fn(&Value) -> Result<T, Value>,
+    ) -> Option<Vec<T>> {
+        let list = self.list(name, required)?;
+        let (mut found, mut problems) = (Vec::new(), Map::new());
+        for (at, value) in list.iter().enumerate() {
+            match read(value) {
+                Ok(value) => found.push(value),
+                Err(problem) => drop(problems.insert(at.to_string(), problem)),
+            }
+        }
+        if !problems.is_empty() {
+            self.errors.insert(name.into(), Value::Object(problems));
+        } else if found.len() < least {
+            self.fail(name, &[&format!("Ensure this field has at least {least} elements.")]);
+        } else if found.len() > most {
+            self.fail(name, &[&format!("Ensure this field has no more than {most} elements.")]);
+        } else {
+            return Some(found);
+        }
+        None
+    }
+
     /// 一串 id。`least` 是最少幾個，和太少時的說明。
     pub fn ids(&mut self, name: &str, least: Option<&str>, most: usize) -> Option<Vec<Uuid>> {
         let list = self.list(name, true)?;
@@ -581,6 +658,27 @@ impl<'a> Fields<'a> {
 }
 
 const BAD_ID: &str = "Must be a valid UUID.";
+
+/// 一串資料裡的一個值；錯誤是一個列表。
+pub fn one<T>(value: &Value, read: impl FnOnce(&mut Fields, &str) -> Option<T>) -> Result<T, Value> {
+    let data = Map::from_iter([("value".to_string(), value.clone())]);
+    let mut fields = Fields::of(&data);
+    let found = read(&mut fields, "value");
+    found.ok_or_else(|| fields.errors.remove("value").unwrap_or_default())
+}
+
+/// 一串資料裡的一組欄位。
+pub fn row<T>(value: &Value, read: impl FnOnce(&mut Fields) -> T) -> Result<T, Value> {
+    match value {
+        Value::Null => Err(json!([NULL])),
+        Value::Object(data) => {
+            let mut fields = Fields::of(data);
+            let found = read(&mut fields);
+            if fields.errors.is_empty() { Ok(found) } else { Err(Value::Object(fields.errors)) }
+        }
+        _ => Err(json!({ "non_field_errors": [format!("無效的資料，應該為字典類型，並非 {}。", kind(value))] })),
+    }
+}
 
 /// 只檢查一個值，例如查詢參數；錯誤是一個列表，沒有欄位名稱。
 pub fn alone<T>(value: &str, read: impl FnOnce(&mut Fields, &str) -> Option<T>) -> Result<T, Error> {
@@ -655,7 +753,7 @@ fn shown(value: &Value) -> String {
 }
 
 /// Python 的 uuid.UUID() 收得下的寫法，包括整數。
-fn id_of(value: &Value) -> Option<Uuid> {
+pub fn id_of(value: &Value) -> Option<Uuid> {
     match value {
         Value::String(text) => python_id(text),
         Value::Number(number) => number.as_u64().map(|number| Uuid::from_u128(number.into())),
@@ -671,6 +769,18 @@ pub fn python_id(text: &str) -> Option<Uuid> {
         return None;
     }
     u128::from_str_radix(&digits, 16).ok().map(Uuid::from_u128)
+}
+
+/// 整數欄位收得下的值；太大的不算。
+pub fn number_of(value: &Value) -> Option<i64> {
+    let text = match value {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.trim().to_string(),
+        _ => return None,
+    };
+    let number = whole_number(&text)?;
+    let is_exact = !matches!(number, i64::MAX | i64::MIN) || text.replace('_', "").trim_start_matches('+').starts_with(&number.to_string());
+    is_exact.then_some(number)
 }
 
 /// Python 的 int()，另外 5.0 也算整數。太大的數字當成 i64 的最大或最小值。
