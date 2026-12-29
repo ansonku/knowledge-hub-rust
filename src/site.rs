@@ -124,12 +124,20 @@ impl Site {
         chosen.filter(|&mb| mb != 0).map_or(50, i64::from)
     }
 
+    pub fn image_mb(&self) -> i64 {
+        self.image_max_mb.filter(|&mb| mb != 0).map_or(10, i64::from)
+    }
+
+    pub fn video_mb(&self) -> i64 {
+        self.video_max_mb.filter(|&mb| mb != 0).map_or(200, i64::from)
+    }
+
     /// 瀏覽器在上傳前檢查的大小限制。
     pub fn file_limits(&self, max_batch: i64) -> Value {
         let bytes = |mb: Option<i16>, default: i64| mb.filter(|&mb| mb != 0).map_or(default, i64::from) * 1024 * 1024;
         json!({
             "markdown_bytes": bytes(self.markdown_max_mb, 50), "html_bytes": bytes(self.html_max_mb, 50),
-            "image_bytes": bytes(self.image_max_mb, 10), "video_bytes": bytes(self.video_max_mb, 200), "batch": max_batch,
+            "image_bytes": self.image_mb() * 1024 * 1024, "video_bytes": self.video_mb() * 1024 * 1024, "batch": max_batch,
         })
     }
 

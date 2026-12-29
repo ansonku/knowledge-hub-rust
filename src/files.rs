@@ -7,9 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use axum::{body::Body, http::header, response::Response};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
+use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use crate::{django, markup, text, web::Error};
@@ -47,7 +49,7 @@ pub fn searchable(text: &str, format: &str) -> String {
     if format == "html" { text::normalize(&markup::visible_text(text)) } else { text::normalize(text) }
 }
 
-fn folder(path: &Path) -> io::Result<()> {
+pub fn folder(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
@@ -124,6 +126,19 @@ pub fn checked_text(root: &Path, document: Uuid, version: Uuid, recorded: &str, 
     }
     let text = String::from_utf8(content).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
     Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).replace('\0', "\u{fffd}"))
+}
+
+/// 邊讀邊送出一個檔案；標頭由呼叫的人補上。檔案不見時當成沒有這個網址。
+pub async fn send(path: &Path) -> Result<Response, Error> {
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Error::NoPage),
+        Err(error) => return Err(error.into()),
+    };
+    let size = file.metadata().await?.len();
+    let mut response = Response::new(Body::from_stream(ReaderStream::with_capacity(file, 64 * 1024)));
+    response.headers_mut().insert(header::CONTENT_LENGTH, size.into());
+    Ok(response)
 }
 
 /// 刪掉沒有人使用的檔案，資料夾空了也一起刪掉。刪不掉只記錄，不影響已經完成的操作。

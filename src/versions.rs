@@ -1,7 +1,6 @@
 //! 文件的版本：上傳、編輯、還原、刪除、下載。
 
 use axum::{
-    body::Body,
     extract::{Request, State},
     http::{HeaderValue, StatusCode, header},
     response::Response,
@@ -10,7 +9,6 @@ use chrono::{DateTime, Utc};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, FromRow, PgConnection, types::Json};
-use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use crate::{
@@ -159,6 +157,11 @@ async fn accept(app: &App, user: &User, form: &UploadForm, input: Input) -> Resu
 /// 檢查儲存空間時會鎖住全部檔案；其他時候大家可以同時寫，只有相同的內容要排隊。
 pub async fn share_files(db: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtext('knowledge-hub:document-files'), 0)").execute(db).await.map(drop)
+}
+
+/// 清理檔案時用：等其他人寫完，並擋住新的寫入。
+pub async fn lock_files(db: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('knowledge-hub:document-files'), 0)").execute(db).await.map(drop)
 }
 
 async fn lock_content(db: &mut PgConnection, sha256: &str) -> sqlx::Result<()> {
@@ -554,16 +557,9 @@ async fn attachment(app: &App, document: Uuid, version: &Stored) -> Answer {
     if version.path != files::version_path(document, version.id) {
         return Err(Error::NoPage);
     }
-    let file = match tokio::fs::File::open(app.config.documents.join(&version.path)).await {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Error::NoPage),
-        Err(error) => return Err(error.into()),
-    };
-    let size = file.metadata().await?.len();
-    let mut response = Response::new(Body::from_stream(ReaderStream::with_capacity(file, 64 * 1024)));
+    let mut response = files::send(&app.config.documents.join(&version.path)).await?;
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
-    headers.insert(header::CONTENT_LENGTH, size.into());
     headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&disposition(&version.filename)).expect("只有 ASCII"));
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox; default-src 'none'"));
     Ok(response)

@@ -61,9 +61,14 @@ pub struct Input {
 
 impl Input {
     pub async fn read(app: &App, request: Request) -> Result<Input, Error> {
+        Input::read_up_to(app, request, files::LARGEST).await
+    }
+
+    /// 同上；檔案超過 `most` 之後只計算大小，不再存下來。
+    pub async fn read_up_to(app: &App, request: Request, most: u64) -> Result<Input, Error> {
         let kind = request.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("").to_lowercase();
         if kind.starts_with("multipart/form-data") {
-            return Input::multipart(app, request).await;
+            return Input::multipart(app, request, most).await;
         }
         let is_form = kind.starts_with("application/x-www-form-urlencoded");
         if !is_form {
@@ -79,7 +84,7 @@ impl Input {
         Input { data: form.iter().map(|(name, value)| (name.clone(), json!(value))).collect(), form: Some(form), file }
     }
 
-    async fn multipart(app: &App, request: Request) -> Result<Input, Error> {
+    async fn multipart(app: &App, request: Request, most: u64) -> Result<Input, Error> {
         let broken = |error: &dyn std::fmt::Display| Error::Invalid(json!({ "detail": format!("Multipart form parse error - {error}") }));
         let mut parts = Multipart::from_request(request, app).await.map_err(|error| broken(&error))?;
         let (mut form, mut file, mut left) = (Vec::new(), None, MOST_BYTES);
@@ -94,8 +99,7 @@ impl Input {
                 let mut size = 0;
                 while let Some(chunk) = part.chunk().await.map_err(|error| broken(&error))? {
                     size += chunk.len() as u64;
-                    // 超過任何一種文件的上限後只計算大小，不再存下來。
-                    if size <= files::LARGEST {
+                    if size <= most {
                         tokio::io::AsyncWriteExt::write_all(&mut saved, &chunk).await?;
                     }
                 }

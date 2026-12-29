@@ -215,11 +215,15 @@ pub fn no_such_page() -> Response {
 /// Django 的 never_cache。
 pub async fn never_cache(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
+    forbid_cache(&mut response);
+    response
+}
+
+pub fn forbid_cache(response: &mut Response) {
     let now = Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
     let headers = response.headers_mut();
     headers.insert(header::EXPIRES, HeaderValue::from_str(&now).expect("日期只有 ASCII"));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("max-age=0, no-cache, no-store, must-revalidate, private"));
-    response
 }
 
 /// 每個請求都會經過：檢查網域、擋掉其他網站對 API 的呼叫，並加上安全標頭。

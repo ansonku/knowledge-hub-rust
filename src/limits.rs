@@ -70,6 +70,13 @@ pub struct Limits {
     reset_email: Limiter,
     failed_ip: Limiter,
     failed_key: Limiter,
+    /// 每個帳號每小時上傳幾次。
+    pub images: Limiter,
+    pub videos: Limiter,
+    /// 每個位址每分鐘在公開站執行幾次 HTML 文件。
+    pub html_runs: Limiter,
+    /// 每小時最多清理一次沒有人使用的圖片和影片。
+    pub cleanups: Limiter,
     pub setup_code: Counter,
     pub used_codes: Once<(uuid::Uuid, String)>,
 }
@@ -94,6 +101,10 @@ impl Limits {
             reset_email: Limiter::new(5, minute),
             failed_ip: Limiter::new(10, minute),
             failed_key: Limiter::new(5, Duration::from_secs(300)),
+            images: Limiter::new(120, minute * 60),
+            videos: Limiter::new(30, minute * 60),
+            html_runs: Limiter::new(20, minute),
+            cleanups: Limiter::new(1, minute * 60),
             setup_code: Counter { period: Duration::from_secs(600), seen: Mutex::new(HashMap::new()) },
             used_codes: Once { period: Duration::from_secs(30), seen: Mutex::new(HashMap::new()) },
         }

@@ -9,6 +9,7 @@ mod css;
 mod django;
 mod documents;
 mod files;
+mod images;
 mod input;
 mod limits;
 mod links;
@@ -18,6 +19,9 @@ mod members;
 mod mfa;
 mod pages;
 mod passwords;
+mod photo_dates;
+mod pictures;
+mod preview;
 mod publication;
 mod publishing;
 mod quota;
@@ -30,6 +34,7 @@ mod text;
 mod trash;
 mod users;
 mod versions;
+mod videos;
 mod visit;
 mod web;
 
@@ -45,6 +50,7 @@ use axum::{
 };
 use serde_json::json;
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use tokio::sync::Semaphore;
 
 use config::Config;
 use limits::{Limiter, Limits};
@@ -58,6 +64,8 @@ pub struct App {
     pub views: Arc<Limiter>,
     pub limits: Arc<Limits>,
     pub settled: Arc<setup::Settled>,
+    /// 同時處理幾張圖片。一張大圖解碼後可能要好幾百 MB。
+    pub pictures: Arc<Semaphore>,
 }
 
 /// 所有網址，不含找不到時的處理。
@@ -66,6 +74,7 @@ pub fn routes(app: App) -> Router {
         .route("/api/public/articles/", get(publication::articles))
         .route("/api/public/articles/{id}/", get(publication::article))
         .route("/api/public/articles/{id}/view/", post(publication::record_view))
+        .route("/api/public/articles/{id}/run/", post(preview::run_public))
         .route("/api/public/collections/", get(publication::collections))
         .route("/api/public/nav/", get(publication::nav))
         .route("/api/public/featured/", get(publication::featured))
@@ -139,6 +148,9 @@ pub fn routes(app: App) -> Router {
         .route("/api/documents/{id}/versions/{version}/download/", get(versions::download))
         .route("/api/documents/{id}/versions/{version}/reading/", get(versions::reading))
         .route("/api/documents/{id}/versions/{version}/restore/", post(versions::restore))
+        .route("/api/documents/{id}/preview/", post(preview::issue))
+        .route("/api/documents/{id}/versions/{version}/preview/", post(preview::issue_version))
+        .route("/api/read/articles/{id}/run/", post(preview::run_reader))
         .route("/api/activity/", get(documents::activity_feed))
         .route("/api/me/recent/", get(documents::recent))
         .route("/api/trash/", get(trash::list))
@@ -169,10 +181,21 @@ pub fn routes(app: App) -> Router {
     let links = Router::new()
         .route("/api/documents/resolve/", get(links::states))
         .route("/api/documents/incoming-links/", get(links::incoming))
-        .route("/api/documents/{id}/links/", get(links::of_document));
+        .route("/api/documents/{id}/links/", get(links::of_document))
+        .route("/api/documents/{id}/images/", post(images::upload))
+        .route("/api/documents/{id}/image-sizes/", get(images::sizes))
+        .route("/api/documents/{id}/album-cover/", get(images::album_cover))
+        .route("/api/documents/{id}/videos/", post(videos::upload));
+    // 訪客看得到公開文章裡的圖片和影片；瀏覽器可以短暫保留。
+    let media = Router::new()
+        .route("/api/images/{id}/", get(images::show))
+        .route("/api/images/{id}/thumb/", get(images::thumbnail))
+        .route("/api/images/{id}/cover/", get(images::cover))
+        .route("/api/videos/{id}/", get(videos::show));
     let links = api(Need::Member, false, links)
         .merge(api(Need::Editor, false, taxonomy))
         .merge(api(Need::Admin, false, merging))
+        .merge(api(Need::Anyone, false, media))
         .layer(DefaultBodyLimit::disable());
     let health = Router::new().route("/api/health", get(health)).method_not_allowed_fallback(web::method_not_allowed);
     Router::new()
@@ -182,6 +205,7 @@ pub fn routes(app: App) -> Router {
         .merge(library)
         .layer(middleware::from_fn(web::never_cache))
         .merge(links)
+        .route("/preview/{token}/", any(preview::show))
         .merge(health)
         .with_state(app)
 }
@@ -209,6 +233,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = App {
         limits: Arc::new(Limits::new()),
         settled: Arc::default(),
+        pictures: Arc::new(Semaphore::new(std::thread::available_parallelism().map_or(2, |count| count.get().min(4)))),
         pool,
         config: Arc::new(config),
         views: Arc::new(Limiter::new(120, Duration::from_secs(3600))),

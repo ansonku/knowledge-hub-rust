@@ -33,10 +33,15 @@ pub fn largest_width((width, height): (i64, i64), ratio: &str) -> i64 {
     width.min((height * across / down).max(1))
 }
 
-/// 網址裡的範圍只是讓瀏覽器不要拿到舊圖。
-pub fn crop_url(image: Uuid, (x, y, width): (i64, i64, i64), ratio: &str) -> String {
+/// 一個範圍和比例的代號，也是裁切後檔案的名稱。
+pub fn crop_key((x, y, width): (i64, i64, i64), ratio: &str) -> String {
     let (across, down) = shape(ratio);
-    format!("/api/images/{image}/cover/?v={x}-{y}-{width}-{across}x{down}")
+    format!("{x}-{y}-{width}-{across}x{down}")
+}
+
+/// 網址裡的範圍只是讓瀏覽器不要拿到舊圖。
+pub fn crop_url(image: Uuid, part: (i64, i64, i64), ratio: &str) -> String {
+    format!("/api/images/{image}/cover/?v={}", crop_key(part, ratio))
 }
 
 /// 作者選的範圍，換算成目前卡片的比例：中心和寬度不變，並保持在圖片裡。
@@ -124,8 +129,13 @@ async fn own_pictures(pool: &PgPool, public: bool, albums: &[Uuid]) -> sqlx::Res
          LEFT JOIN documents_version v ON v.id = d.current_version_id WHERE d.id = ANY($1)"
     };
     let texts: Vec<(Uuid, String)> = sqlx::query_as(sql).bind(albums).fetch_all(pool).await?;
+    pictures_in(pool, &texts).await
+}
+
+/// 每份文件的文字裡、屬於自己的圖片，依出現的順序。
+pub async fn pictures_in(pool: &PgPool, texts: &[(Uuid, String)]) -> sqlx::Result<HashMap<Uuid, Vec<Uuid>>> {
     let mut wanted: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-    for (document, text) in &texts {
+    for (document, text) in texts {
         let images = wanted.entry(*document).or_default();
         let mut seen = HashSet::new();
         for found in REFERENCE.captures_iter(text) {
