@@ -1,22 +1,35 @@
 //! Knowledge Hub 後端的 Rust 版。API 與 Django 版相同，不含人臉辨識。
 
 mod accounts;
+mod activity;
 mod collections;
 mod config;
 mod covers;
+mod css;
 mod django;
+mod documents;
+mod files;
 mod input;
 mod limits;
+mod links;
 mod mail;
+mod markup;
 mod members;
 mod mfa;
 mod pages;
 mod passwords;
 mod publication;
+mod publishing;
+mod quota;
+mod reading;
+mod reading_copy;
 mod setup;
 mod site;
+mod taxonomy;
 mod text;
+mod trash;
 mod users;
+mod versions;
 mod visit;
 mod web;
 
@@ -24,11 +37,11 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::StatusCode,
     middleware,
     response::{IntoResponse, Response},
-    routing::{any, get, post},
+    routing::{any, get, post, put},
 };
 use serde_json::json;
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -111,8 +124,66 @@ pub fn routes(app: App) -> Router {
         .merge(api(Need::Member, true, Router::new().route("/api/auth/me", get(members::me).patch(members::update_me))))
         .merge(api(Need::Admin, true, admin))
         .merge(api(Need::Admin, false, Router::new().route("/api/admin/security/", get(members::security).put(members::update_security))));
+    let library = Router::new()
+        .route("/api/documents/", get(documents::index).post(documents::index))
+        .route("/api/documents/new/", post(documents::new_markdown))
+        .route("/api/documents/bulk/", post(documents::bulk))
+        .route("/api/documents/{id}/", get(documents::show).patch(documents::update).delete(documents::delete))
+        .route("/api/documents/{id}/favorite/", put(documents::favorite).delete(documents::favorite))
+        .route("/api/documents/{id}/view/", post(documents::record_view))
+        .route("/api/documents/{id}/activity/", get(documents::document_activity))
+        .route("/api/documents/{id}/download/", get(versions::download_current))
+        .route("/api/documents/{id}/markdown/", get(versions::edit_page).post(versions::edit))
+        .route("/api/documents/{id}/versions/", get(versions::history).post(versions::upload))
+        .route("/api/documents/{id}/versions/{version}/", get(versions::show))
+        .route("/api/documents/{id}/versions/{version}/download/", get(versions::download))
+        .route("/api/documents/{id}/versions/{version}/reading/", get(versions::reading))
+        .route("/api/documents/{id}/versions/{version}/restore/", post(versions::restore))
+        .route("/api/activity/", get(documents::activity_feed))
+        .route("/api/me/recent/", get(documents::recent))
+        .route("/api/trash/", get(trash::list))
+        .route("/api/trash/{id}/restore/", post(trash::restore))
+        .route("/api/read/nav/", get(reading::nav))
+        .route("/api/read/articles/", get(reading::articles))
+        .route("/api/read/articles/{id}/", get(reading::article));
+    let taxonomy = Router::new()
+        .route("/api/categories/", get(taxonomy::category_list).post(taxonomy::create_category))
+        .route("/api/categories/{id}/", get(taxonomy::category).patch(taxonomy::update_category).delete(taxonomy::delete_category))
+        .route("/api/categories/{id}/move/", post(taxonomy::move_category))
+        .route("/api/tags/", get(taxonomy::tag_list).post(taxonomy::create_tag))
+        .route("/api/tags/{id}/", get(taxonomy::tag).patch(taxonomy::update_tag).delete(taxonomy::delete_tag));
+    let merging = Router::new().route("/api/tags/merge/", post(taxonomy::merge_tags));
+    let managed = Router::new()
+        .route("/api/documents/{id}/html-mode/", put(documents::html_mode))
+        .route("/api/documents/{id}/versions/{version}/delete/", post(versions::delete))
+        .route("/api/documents/{id}/publication/", get(publishing::manage).post(publishing::manage).delete(publishing::manage))
+        .route("/api/documents/{id}/public-views/", get(publishing::document_views))
+        .route("/api/trash/{id}/delete/", post(trash::delete))
+        .route("/api/admin/public-overview/", get(publishing::overview))
+        .route("/api/admin/featured/", get(publishing::featured).put(publishing::featured));
+    let library = api(Need::Member, false, library)
+        .merge(api(Need::Admin, false, managed))
+        // 上傳的大小由每種檔案自己的上限決定。
+        .layer(DefaultBodyLimit::disable());
+    // Django 版沒有規定這些回應要不要暫存。
+    let links = Router::new()
+        .route("/api/documents/resolve/", get(links::states))
+        .route("/api/documents/incoming-links/", get(links::incoming))
+        .route("/api/documents/{id}/links/", get(links::of_document));
+    let links = api(Need::Member, false, links)
+        .merge(api(Need::Editor, false, taxonomy))
+        .merge(api(Need::Admin, false, merging))
+        .layer(DefaultBodyLimit::disable());
     let health = Router::new().route("/api/health", get(health)).method_not_allowed_fallback(web::method_not_allowed);
-    Router::new().merge(public).merge(pages).merge(accounts).layer(middleware::from_fn(web::never_cache)).merge(health).with_state(app)
+    Router::new()
+        .merge(public)
+        .merge(pages)
+        .merge(accounts)
+        .merge(library)
+        .layer(middleware::from_fn(web::never_cache))
+        .merge(links)
+        .merge(health)
+        .with_state(app)
 }
 
 fn router(app: App) -> Router {

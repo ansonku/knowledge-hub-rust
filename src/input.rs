@@ -4,14 +4,21 @@ use std::{net::Ipv6Addr, sync::LazyLock};
 
 use axum::{
     body::to_bytes,
-    extract::{FromRequest, Request},
+    extract::{FromRequest, Multipart, Request},
     http::{StatusCode, header},
     response::IntoResponse,
 };
 use fancy_regex::Regex;
 use serde_json::{Map, Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
 
-use crate::web::{Error, Query};
+use crate::{
+    App,
+    files::{self, Upload},
+    markup,
+    web::{Error, Query},
+};
 
 const MOST_BYTES: usize = 2_621_440;
 const REQUIRED: &str = "此為必需欄位。";
@@ -44,7 +51,113 @@ impl<S: Send + Sync> FromRequest<S> for Body {
     }
 }
 
+/// 可能附帶檔案的內容：JSON、表單或 multipart。在確認權限之後才讀取。
+pub struct Input {
+    data: Map<String, Value>,
+    /// 表單的欄位，同一個名稱可以有很多個值。JSON 時是 None。
+    form: Option<Vec<(String, String)>>,
+    pub file: Option<Upload>,
+}
+
+impl Input {
+    pub async fn read(app: &App, request: Request) -> Result<Input, Error> {
+        let kind = request.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("").to_lowercase();
+        if kind.starts_with("multipart/form-data") {
+            return Input::multipart(app, request).await;
+        }
+        let is_form = kind.starts_with("application/x-www-form-urlencoded");
+        if !is_form {
+            let Body(data) = Body::from_request(request, app).await?;
+            return Ok(Input { data, form: None, file: None });
+        }
+        let Ok(bytes) = to_bytes(request.into_body(), MOST_BYTES).await else { return Err(too_large()) };
+        let form = Query::of(std::str::from_utf8(&bytes).ok()).pairs().map(|(name, value)| (name.into(), value.into())).collect();
+        Ok(Input::form(form, None))
+    }
+
+    fn form(form: Vec<(String, String)>, file: Option<Upload>) -> Input {
+        Input { data: form.iter().map(|(name, value)| (name.clone(), json!(value))).collect(), form: Some(form), file }
+    }
+
+    async fn multipart(app: &App, request: Request) -> Result<Input, Error> {
+        let broken = |error: &dyn std::fmt::Display| Error::Invalid(json!({ "detail": format!("Multipart form parse error - {error}") }));
+        let mut parts = Multipart::from_request(request, app).await.map_err(|error| broken(&error))?;
+        let (mut form, mut file, mut left) = (Vec::new(), None, MOST_BYTES);
+        while let Some(mut part) = parts.next_field().await.map_err(|error| broken(&error))? {
+            let name = part.name().unwrap_or("").to_string();
+            // 沒有檔名的不是檔案，只是普通的欄位。
+            if let Some(given) = part.file_name().filter(|given| !given.is_empty()) {
+                let Some(given) = file_name(given) else { continue };
+                let root = app.config.documents.clone();
+                let temporary = files::work(move || Ok(files::temporary(&root)?)).await?;
+                let mut saved = tokio::fs::File::from_std(temporary.reopen()?);
+                let mut size = 0;
+                while let Some(chunk) = part.chunk().await.map_err(|error| broken(&error))? {
+                    size += chunk.len() as u64;
+                    // 超過任何一種文件的上限後只計算大小，不再存下來。
+                    if size <= files::LARGEST {
+                        tokio::io::AsyncWriteExt::write_all(&mut saved, &chunk).await?;
+                    }
+                }
+                tokio::io::AsyncWriteExt::flush(&mut saved).await?;
+                if name == "file" {
+                    file = Some(Upload { name: given, size, file: temporary });
+                }
+                continue;
+            }
+            let mut value = Vec::new();
+            while let Some(chunk) = part.chunk().await.map_err(|error| broken(&error))? {
+                left = left.checked_sub(chunk.len()).ok_or_else(too_large)?;
+                value.extend_from_slice(&chunk);
+            }
+            form.push((name, String::from_utf8_lossy(&value).into_owned()));
+        }
+        Ok(Input::form(form, file))
+    }
+
+    pub fn fields(&self) -> Fields<'_> {
+        Fields { data: &self.data, form: self.form.as_deref(), errors: Map::new() }
+    }
+
+    /// 檢查上傳的檔案。
+    pub fn check_file(&self, fields: &mut Fields) {
+        let problem = match (&self.file, self.data.get("file")) {
+            (Some(file), _) if file.size > 0 => return,
+            (Some(_), _) | (None, None) => "沒有任何檔案被提交。",
+            (None, Some(Value::Null)) => NULL,
+            (None, Some(_)) => "提交的資料並不是檔案格式，請確認表單的編碼類型。",
+        };
+        fields.fail("file", &[problem]);
+    }
+}
+
+fn too_large() -> Error {
+    (StatusCode::PAYLOAD_TOO_LARGE, axum::Json(json!({ "detail": "內容太大。" }))).into_response().into()
+}
+
+/// 只留下檔名：沒有資料夾、沒有看不見的字元，最多 255 個字。
+fn file_name(given: &str) -> Option<String> {
+    static HIDDEN: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[\p{C}\p{Z}&&[^ ]]").expect("固定的規則"));
+    let name = markup::unescape(given);
+    let name = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let name = HIDDEN.replace_all(name, "").into_owned();
+    if matches!(name.as_str(), "" | "." | "..") {
+        return None;
+    }
+    let length = name.chars().count();
+    if length <= 255 {
+        return Some(name);
+    }
+    let (stem, suffix) = files::split_name(&name);
+    let suffix: String = suffix.chars().take(255).collect();
+    let stem: String = stem.chars().take(255 - suffix.chars().count()).collect();
+    Some(stem + &suffix)
+}
+
 fn parse(bytes: &[u8]) -> Result<Map<String, Value>, String> {
+    if bytes.is_empty() {
+        return Ok(Map::new());
+    }
     let text = std::str::from_utf8(bytes).map_err(|error| {
         format!(
             "JSON parse error - 'utf-8' codec can't decode byte 0x{:02x} in position {}: invalid start byte",
@@ -203,12 +316,13 @@ impl Scanner {
 /// 逐一檢查欄位，把所有錯誤一次回報。
 pub struct Fields<'a> {
     data: &'a Map<String, Value>,
+    form: Option<&'a [(String, String)]>,
     pub errors: Map<String, Value>,
 }
 
 impl<'a> Fields<'a> {
     pub fn of(data: &'a Map<String, Value>) -> Self {
-        Fields { data, errors: Map::new() }
+        Fields { data, form: None, errors: Map::new() }
     }
 
     pub fn fail(&mut self, name: &str, problems: &[&str]) {
@@ -220,6 +334,8 @@ impl<'a> Fields<'a> {
         let problem = match self.data.get(name) {
             None if required => REQUIRED,
             None => return None,
+            // 表單沒有填的選填欄位是空字串。
+            Some(Value::String(text)) if text.is_empty() && !required && self.form.is_some() => return None,
             Some(Value::Null) => NULL,
             Some(value) => return Some(value),
         };
@@ -228,6 +344,9 @@ impl<'a> Fields<'a> {
     }
 
     pub fn text(&mut self, name: &str, rule: Text) -> Option<String> {
+        if rule.blank && self.data.get(name).is_some_and(|value| value == "") {
+            return Some(String::new());
+        }
         let value = self.given(name, rule.required)?;
         let text = match value {
             Value::String(text) => text.clone(),
@@ -304,13 +423,12 @@ impl<'a> Fields<'a> {
             Value::String(text) => text.trim().to_string(),
             _ => String::new(),
         };
-        // 5.0 也算整數。
-        let whole = text.split_once('.').map_or(text.as_str(), |(whole, rest)| if rest.bytes().all(|b| b == b'0') { whole } else { "" });
-        let problem = match (whole.parse::<i64>(), range) {
-            (Err(_), _) => "請輸入有效的整數值。".to_string(),
-            (Ok(number), Some((least, _))) if number < least => format!("請確認輸入值大於或等於 {least}。"),
-            (Ok(number), Some((_, most))) if number > most => format!("請確認輸入值小於或等於 {most}。"),
-            (Ok(number), _) => return Some(number),
+        let problem = match (whole_number(&text), range) {
+            (None, _) if text.chars().count() > 1000 => "字串長度太長。".to_string(),
+            (None, _) => "請輸入有效的整數值。".to_string(),
+            (Some(number), Some((least, _))) if number < least => format!("請確認輸入值大於或等於 {least}。"),
+            (Some(number), Some((_, most))) if number > most => format!("請確認輸入值小於或等於 {most}。"),
+            (Some(number), _) => return Some(number),
         };
         self.fail(name, &[&problem]);
         None
@@ -319,21 +437,251 @@ impl<'a> Fields<'a> {
     /// 裡面的一組欄位。
     pub fn group(&mut self, name: &str, required: bool) -> Option<&'a Map<String, Value>> {
         let value = self.given(name, required)?;
-        let kind = match value {
-            Value::Object(object) => return Some(object),
-            Value::Array(_) => "list",
-            Value::String(_) => "str",
-            Value::Bool(_) => "bool",
-            Value::Number(number) if number.is_f64() => "float",
-            _ => "int",
-        };
-        self.errors.insert(name.into(), json!({ "non_field_errors": [format!("無效的資料，應該為字典類型，並非 {kind}。")] }));
+        if let Value::Object(object) = value {
+            return Some(object);
+        }
+        let problem = format!("無效的資料，應該為字典類型，並非 {}。", kind(value));
+        self.errors.insert(name.into(), json!({ "non_field_errors": [problem] }));
         None
+    }
+
+    /// 表單的 `name.x`、`name.y`…；JSON 時就是裡面的一組欄位。`Some(None)` 是 null。
+    pub fn inner(&mut self, name: &str) -> Option<Option<Map<String, Value>>> {
+        if let Some(form) = self.form {
+            let prefix = format!("{name}.");
+            let found: Map<String, Value> =
+                form.iter().filter_map(|(key, value)| Some((key.strip_prefix(&prefix)?.to_string(), json!(value)))).collect();
+            return (!found.is_empty()).then_some(Some(found));
+        }
+        if self.data.get(name) == Some(&Value::Null) {
+            return Some(None);
+        }
+        self.group(name, false).cloned().map(Some)
+    }
+
+    /// 可以是 null 的欄位有沒有填 null；表單和資料表關聯的空字串也算。
+    fn is_null(&self, name: &str, blank_too: bool) -> bool {
+        match self.data.get(name) {
+            Some(Value::Null) => true,
+            Some(value) => (blank_too || self.form.is_some()) && value == "",
+            None => false,
+        }
+    }
+
+    pub fn choice(&mut self, name: &str, choices: &[&str], required: bool, blank: bool) -> Option<String> {
+        if blank && self.data.get(name).is_some_and(|value| value == "") {
+            return Some(String::new());
+        }
+        let text = shown(self.given(name, required)?);
+        if choices.contains(&text.as_str()) {
+            return Some(text);
+        }
+        self.fail(name, &[&format!("\"{text}\" 不是有效的選擇。")]);
+        None
+    }
+
+    pub fn id(&mut self, name: &str, required: bool) -> Option<Uuid> {
+        let found = id_of(self.given(name, required)?);
+        if found.is_none() {
+            self.fail(name, &[BAD_ID]);
+        }
+        found
+    }
+
+    /// 可以是 null 的 id。`Some(None)` 是 null。
+    pub fn id_or_null(&mut self, name: &str, required: bool) -> Option<Option<Uuid>> {
+        if self.is_null(name, false) { Some(None) } else { self.id(name, required).map(Some) }
+    }
+
+    fn list(&mut self, name: &str, required: bool) -> Option<Vec<Value>> {
+        if let Some(form) = self.form {
+            let found: Vec<Value> = form.iter().filter(|(key, _)| key == name).map(|(_, value)| json!(value)).collect();
+            if !found.is_empty() {
+                return Some(found);
+            }
+        }
+        match self.given(name, required)? {
+            Value::Array(list) => Some(list.clone()),
+            value => {
+                self.fail(name, &[&format!("應該為項目組成的列表，並非 \"{}\" 類型。", kind(value))]);
+                None
+            }
+        }
+    }
+
+    /// 一串 id。`least` 是最少幾個，和太少時的說明。
+    pub fn ids(&mut self, name: &str, least: Option<&str>, most: usize) -> Option<Vec<Uuid>> {
+        let list = self.list(name, true)?;
+        let mut problems = Map::new();
+        let mut found = Vec::new();
+        for (at, value) in list.iter().enumerate() {
+            match id_of(value) {
+                Some(id) => found.push(id),
+                None => drop(problems.insert(at.to_string(), json!([if value.is_null() { NULL } else { BAD_ID }]))),
+            }
+        }
+        if !problems.is_empty() {
+            self.errors.insert(name.into(), Value::Object(problems));
+            return None;
+        }
+        match least {
+            Some(problem) if found.is_empty() => self.fail(name, &[problem]),
+            _ if found.len() > most => self.fail(name, &[&format!("Ensure this field has no more than {most} elements.")]),
+            _ => return Some(found),
+        }
+        None
+    }
+
+    /// 另一個資料表的一筆資料，例如集合。`Some(None)` 是 null。
+    pub async fn related(&mut self, pool: &PgPool, name: &str, table: Table, required: bool) -> sqlx::Result<Option<Option<Uuid>>> {
+        if self.is_null(name, true) {
+            return Ok(Some(None));
+        }
+        let Some(value) = self.given(name, required) else { return Ok(None) };
+        match table.find(pool, value).await? {
+            Ok(id) => Ok(Some(Some(id))),
+            Err(problem) => {
+                self.fail(name, &[&problem]);
+                Ok(None)
+            }
+        }
+    }
+
+    pub async fn related_many(&mut self, pool: &PgPool, name: &str, table: Table) -> sqlx::Result<Option<Vec<Uuid>>> {
+        let list = match (self.form, self.data.get(name)) {
+            // 表單分不出「沒有」和「沒有選」，都當成沒有選。
+            (Some(form), _) => form.iter().filter(|(key, _)| key == name).map(|(_, value)| json!(value)).collect(),
+            (None, Some(Value::Object(object))) => object.keys().map(|key| json!(key)).collect(),
+            _ => match self.list(name, false) {
+                Some(list) => list,
+                None => return Ok(None),
+            },
+        };
+        let mut found = Vec::new();
+        for value in &list {
+            match table.find(pool, value).await? {
+                Ok(id) if !found.contains(&id) => found.push(id),
+                Ok(_) => {}
+                Err(problem) => {
+                    self.fail(name, &[&problem]);
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(found))
     }
 
     pub fn done(self) -> Result<(), Error> {
         if self.errors.is_empty() { Ok(()) } else { Err(Error::Invalid(Value::Object(self.errors))) }
     }
+}
+
+const BAD_ID: &str = "Must be a valid UUID.";
+
+/// 只檢查一個值，例如查詢參數；錯誤是一個列表，沒有欄位名稱。
+pub fn alone<T>(value: &str, read: impl FnOnce(&mut Fields, &str) -> Option<T>) -> Result<T, Error> {
+    let data = Map::from_iter([("value".to_string(), json!(value))]);
+    let mut fields = Fields::of(&data);
+    let found = read(&mut fields, "value");
+    match (found, fields.errors.remove("value")) {
+        (Some(found), None) => Ok(found),
+        (_, problem) => Err(Error::Invalid(problem.unwrap_or_default())),
+    }
+}
+
+/// 查詢參數裡的頁碼；沒有時是第一頁。
+pub fn page(query: &Query, most: i64) -> Result<i64, Error> {
+    alone(query.get("page").unwrap_or("1"), |fields, name| fields.number(name, Some((1, most)), false))
+}
+
+/// 可以用 id 指到的資料表。
+#[derive(Clone, Copy)]
+pub enum Table {
+    Category,
+    Tag,
+}
+
+impl Table {
+    async fn find(self, pool: &PgPool, value: &Value) -> sqlx::Result<Result<Uuid, String>> {
+        let missing = |text: &str| Ok(Err(format!("無效的主鍵 \"{text}\" - 物件不存在。")));
+        let text = shown(value);
+        let id = match value {
+            Value::Bool(_) => return Ok(Err("Incorrect type. Expected pk value, received bool.".into())),
+            Value::Null => return missing("None"),
+            value => match id_of(value) {
+                Some(id) => id,
+                None => return Ok(Err(format!("“{text}” 不是有效的 UUID。"))),
+            },
+        };
+        let sql = match self {
+            Table::Category => "SELECT EXISTS (SELECT 1 FROM documents_category WHERE id = $1)",
+            Table::Tag => "SELECT EXISTS (SELECT 1 FROM documents_tag WHERE id = $1)",
+        };
+        let exists: bool = sqlx::query_scalar(sql).bind(id).fetch_one(pool).await?;
+        if exists { Ok(Ok(id)) } else { missing(&text) }
+    }
+}
+
+/// Python 的型別名稱。
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+        Value::String(_) => "str",
+        Value::Bool(_) => "bool",
+        Value::Number(number) if number.is_f64() => "float",
+        _ => "int",
+    }
+}
+
+/// Python 的 str()。
+fn shown(value: &Value) -> String {
+    let inside = |value: &Value| if let Value::String(text) = value { format!("'{text}'") } else { shown(value) };
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        Value::Array(list) => format!("[{}]", list.iter().map(inside).collect::<Vec<_>>().join(", ")),
+        Value::Object(map) => {
+            format!("{{{}}}", map.iter().map(|(key, value)| format!("'{key}': {}", inside(value))).collect::<Vec<_>>().join(", "))
+        }
+    }
+}
+
+/// Python 的 uuid.UUID() 收得下的寫法，包括整數。
+fn id_of(value: &Value) -> Option<Uuid> {
+    match value {
+        Value::String(text) => python_id(text),
+        Value::Number(number) => number.as_u64().map(|number| Uuid::from_u128(number.into())),
+        Value::Bool(flag) => Some(Uuid::from_u128(u128::from(*flag))),
+        _ => None,
+    }
+}
+
+pub fn python_id(text: &str) -> Option<Uuid> {
+    let digits = text.replace("urn:", "").replace("uuid:", "");
+    let digits = digits.trim_matches(['{', '}']).replace('-', "");
+    if digits.len() != 32 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u128::from_str_radix(&digits, 16).ok().map(Uuid::from_u128)
+}
+
+/// Python 的 int()，另外 5.0 也算整數。太大的數字當成 i64 的最大或最小值。
+fn whole_number(text: &str) -> Option<i64> {
+    if text.chars().count() > 1000 {
+        return None;
+    }
+    let whole = text.split_once('.').map_or(text, |(whole, rest)| if rest.bytes().all(|b| b == b'0') { whole } else { "" });
+    let digits = whole.strip_prefix(['+', '-']).unwrap_or(whole);
+    // 1_000 可以，_1、1_、1__0 不行。
+    if digits.split('_').any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    let limit = if whole.starts_with('-') { i64::MIN } else { i64::MAX };
+    Some(whole.replace('_', "").parse().unwrap_or(limit))
 }
 
 pub struct Text {
@@ -390,7 +738,8 @@ mod tests {
     fn json_problems_read_like_python() {
         let problem = |text: &str| parse(text.as_bytes()).unwrap_err();
         assert_eq!(problem("{"), "JSON parse error - Expecting property name enclosed in double quotes: line 1 column 2 (char 1)");
-        assert_eq!(problem(""), "JSON parse error - Expecting value: line 1 column 1 (char 0)");
+        assert_eq!(problem(" "), "JSON parse error - Expecting value: line 1 column 2 (char 1)");
+        assert!(parse(b"").is_ok_and(|empty| empty.is_empty()));
         assert_eq!(problem("{\"a\":\n x}"), "JSON parse error - Expecting value: line 2 column 2 (char 7)");
         assert_eq!(problem("{\"a\" 1}"), "JSON parse error - Expecting ':' delimiter: line 1 column 6 (char 5)");
         assert_eq!(problem("{\"a\":1,}"), "JSON parse error - Illegal trailing comma before end of object: line 1 column 7 (char 6)");
@@ -399,6 +748,40 @@ mod tests {
         assert_eq!(problem("[]"), "內容必須是 JSON 物件。");
         assert_eq!(problem("{\"a\":\"\\ud800\"}"), "內容含有無法處理的文字或格式。");
         assert_eq!(problem(&format!("{{\"a\":{}{}}}", "[".repeat(5000), "]".repeat(5000))), "內容含有無法處理的文字或格式。");
+    }
+
+    #[test]
+    fn numbers_and_ids_follow_python() {
+        for (text, expected) in
+            [("1_0", Some(10)), ("+5", Some(5)), ("5.00", Some(5)), ("5.1", None), ("1__0", None), ("", None), ("-", None)]
+        {
+            assert_eq!(whole_number(text), expected, "{text}");
+        }
+        assert_eq!(whole_number(&"9".repeat(30)), Some(i64::MAX));
+        assert!(python_id("{00000000-0000-0000-0000-000000000001}").is_some() && python_id(&"0".repeat(31)).is_none());
+    }
+
+    #[test]
+    fn uploaded_names_lose_folders_and_hidden_characters() {
+        assert_eq!(file_name("C:\\x\\報告 &amp; b.md").as_deref(), Some("報告 & b.md"));
+        assert_eq!(file_name("a\u{202e}b\n.md").as_deref(), Some("ab.md"));
+        assert_eq!(file_name("../.."), None);
+        let long = file_name(&format!("{}.md", "字".repeat(300))).unwrap();
+        assert!(long.chars().count() == 255 && long.ends_with("字.md"));
+    }
+
+    #[test]
+    fn forms_leave_out_blank_choices_but_json_does_not() {
+        let form = Input::form(vec![("a".into(), "".into()), ("b".into(), "".into()), ("c.x".into(), "1".into())], None);
+        let mut fields = form.fields();
+        assert_eq!(fields.choice("a", &["x"], false, false), None);
+        assert_eq!(fields.id_or_null("b", false), Some(None));
+        assert_eq!(fields.inner("c").flatten().unwrap()["x"], "1");
+        assert!(fields.errors.is_empty());
+        let json = json!({ "a": "" });
+        let mut fields = Fields::of(json.as_object().unwrap());
+        fields.choice("a", &["x"], false, false);
+        assert_eq!(fields.errors["a"][0], "\"\" 不是有效的選擇。");
     }
 
     #[test]

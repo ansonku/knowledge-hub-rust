@@ -24,10 +24,12 @@ python3 contract-tests/compare.py           # 同一個請求的回應和 Django
 python3 contract-tests/coverage.py          # 完成了多少端點，加 --missing 列出還缺的
 contract-tests/run.sh                       # 公開文章的共用測試
 contract-tests/accounts.sh                  # 登入、權限、雙因素驗證、成員管理：同一套操作的結果和 Django 相同
+contract-tests/documents.sh                 # 文件、版本、集合、標籤、回收桶、發布：讀取每一份文件，並在兩份複製的資料上做同一套操作
+contract-tests/html.sh                      # HTML 閱讀版：隨機樣本的過濾結果和 Django 相同
 contract-tests/setup.sh                     # 首次設定：在兩個暫時的空資料庫比對
 ```
 
-`accounts.sh` 會在 Rust 版自己的資料庫重建 `rt-` 開頭的測試帳號，並清掉那裡的次數限制；不會動到開發站。
+`accounts.sh` 會在 Rust 版自己的資料庫重建 `rt-` 開頭的測試帳號，並清掉那裡的次數限制；不會動到開發站。重跑以前要重新啟動 Rust 版，否則上一次猜錯密碼的次數還算著。
 
 `BASE_URL` 指定 Rust 版的位址，`REFERENCE_URL` 指定 Django 的位址。`compare.py` 會大量讀取，但不會寫入資料。
 
@@ -35,7 +37,7 @@ contract-tests/setup.sh                     # 首次設定：在兩個暫時的�
 
 - [x] 1. 公開站：文章、搜尋、集合、精選、熱門、瀏覽計數、`/articles/` 入口頁
 - [x] 2. 登入、session、CSRF、權限、雙因素驗證、成員管理、首次設定
-- [ ] 3. 文件、版本、集合與標籤、回收桶、會員閱讀、發布管理
+- [x] 3. 文件、版本、集合與標籤、回收桶、會員閱讀、發布管理
 - [ ] 4. 圖片、影片、HTML 預覽
 - [ ] 5. 留言、錯題本、連結本、AI 工具連線（OAuth、MCP）
 - [ ] 6. 網站設定、管理中心、Telegram、備份與還原
@@ -49,3 +51,5 @@ contract-tests/setup.sh                     # 首次設定：在兩個暫時的�
 - 雙因素驗證頁會顯示啟用日期和上次使用的時間；Django 版的範本取錯欄位，這兩項一直是空的。
 - 所有帳號頁面都不讓瀏覽器快取；Django 版只有一部分頁面這樣做。
 - 每日瀏覽數以 America/Chicago 換日，和 Django 版目前的行為相同（它沒有設定 `TIME_ZONE`）。
+- 先檢查權限才接收內容：沒有權限的人送出格式錯誤的內容時得到 403，Django 版會先解析，得到 400。
+- 改文件和發布時還不會送出 Telegram 通知，屬於第 6 階段。

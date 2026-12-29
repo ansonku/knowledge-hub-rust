@@ -20,6 +20,8 @@ pub type Answer = Result<Response, Error>;
 pub enum Error {
     /// 找不到資料；內容是 Django 的模型名稱，用來組出相同的訊息。
     Missing(&'static str),
+    /// 找不到，沒有更多說明。
+    NoPage,
     /// 輸入不正確，回 400 和這段 JSON。
     Invalid(Value),
     /// 太頻繁，幾秒後才能再試。
@@ -33,6 +35,8 @@ pub enum Error {
     MfaRequired,
     /// 已經準備好的回應，例如轉址。
     Reply(Box<Response>),
+    /// 其他狀態和說明。
+    Status(StatusCode, String),
     Database(sqlx::Error),
     Broken(&'static str),
 }
@@ -40,6 +44,13 @@ pub enum Error {
 impl From<Response> for Error {
     fn from(response: Response) -> Self {
         Error::Reply(Box::new(response))
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        eprintln!("檔案錯誤：{error}");
+        Error::Broken("無法讀寫檔案")
     }
 }
 
@@ -71,6 +82,8 @@ impl IntoResponse for Error {
                 (StatusCode::FORBIDDEN, Json(body)).into_response()
             }
             Error::Reply(response) => *response,
+            Error::NoPage => detail(StatusCode::NOT_FOUND, "找不到資源。"),
+            Error::Status(status, text) => detail(status, &text),
             Error::TooMany(text, seconds) => too_many(format!("{text} Expected available in {seconds} seconds."), seconds),
             Error::Broken(problem) => {
                 eprintln!("程式錯誤：{problem}");
@@ -101,6 +114,12 @@ pub fn ok(body: Value) -> Answer {
 pub fn time(value: DateTime<Utc>) -> String {
     let format = if value.nanosecond() == 0 { SecondsFormat::Secs } else { SecondsFormat::Micros };
     value.to_rfc3339_opts(format, true)
+}
+
+/// 同上，換成網站的時區。Django REST framework 的序列化器用這種寫法。
+pub fn local_time(app: &App, value: DateTime<Utc>) -> String {
+    let format = if value.nanosecond() == 0 { SecondsFormat::Secs } else { SecondsFormat::Micros };
+    value.with_timezone(&app.config.time_zone).to_rfc3339_opts(format, true)
 }
 
 /// 查詢參數。同一個名稱出現多次時取最後一個，和 Django 相同。
@@ -151,6 +170,23 @@ impl<S: Send + Sync> FromRequestParts<S> for Id {
     }
 }
 
+/// 網址裡的兩個 id，例如文件和版本。
+pub struct Ids(pub Uuid, pub Uuid);
+
+impl<S: Send + Sync> FromRequestParts<S> for Ids {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
+        let id = |raw: &str| Uuid::parse_str(raw).ok().filter(|id| id.to_string() == raw);
+        if let Ok(Path((a, b))) = Path::<(String, String)>::from_request_parts(parts, state).await
+            && let (Some(a), Some(b)) = (id(&a), id(&b))
+        {
+            return Ok(Ids(a, b));
+        }
+        Err(no_such_page())
+    }
+}
+
 /// 沒有這個網址。只差結尾的斜線時轉過去，和 Django 的 APPEND_SLASH 相同。
 pub async fn not_found(State(app): State<App>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
@@ -189,8 +225,9 @@ pub async fn never_cache(request: Request, next: Next) -> Response {
 /// 每個請求都會經過：檢查網域、擋掉其他網站對 API 的呼叫，並加上安全標頭。
 pub async fn guard(State(app): State<App>, mut request: Request, next: Next) -> Response {
     let api = request.uri().path().starts_with("/api/");
-    // Django REST framework 的 GET 不附帶 HEAD。改用 OPTIONS 往下送，會得到 405 和正確的 Allow。
-    if api && request.method() == Method::HEAD {
+    // Django REST framework 的 GET 不附帶 HEAD，集合和標籤例外。改用 OPTIONS 往下送，會得到 405 和正確的 Allow。
+    let is_taxonomy = ["/api/tags/", "/api/categories/"].iter().any(|start| request.uri().path().starts_with(start));
+    if api && !is_taxonomy && request.method() == Method::HEAD {
         *request.method_mut() = Method::OPTIONS;
     }
     let mut response = if api && from_elsewhere(request.headers()) {

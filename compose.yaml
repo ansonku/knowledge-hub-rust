@@ -22,6 +22,8 @@ services:
   django:
     image: km-backend
     profiles: [reference]
+    # 和 Rust 版讀寫同一個檔案資料夾，所以要用同一個使用者。
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     command: ["gunicorn", "hub.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2", "--timeout", "60"]
     environment:
       POSTGRES_HOST: db
@@ -30,6 +32,11 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
       PUBLIC_ORIGIN: http://localhost:18080
+    volumes:
+      - ./data/documents:/var/lib/knowledge-hub/documents
+    tmpfs:
+      - /tmp/hub-mail:mode=1777
+      - /var/lib/knowledge-hub/state:mode=1777
     ports:
       - "127.0.0.1:18092:8000"
     depends_on:

@@ -25,7 +25,7 @@ const PAGE_SIZE: i64 = 20;
 const NAV_LIMIT: i64 = 1000;
 const SIBLING_LIMIT: i64 = 200;
 const SNIPPET_SOURCE: i32 = 200_000;
-const POPULAR_DAYS: u64 = 30;
+pub const POPULAR_DAYS: u64 = 30;
 const POPULAR_LIMIT: usize = 3;
 const POPULAR_MINIMUM: usize = 3;
 
@@ -136,7 +136,7 @@ pub async fn articles(State(app): State<App>, RawQuery(raw): RawQuery) -> Answer
     let rows: Vec<Article> = sql.build_query_as().fetch_all(&app.pool).await?;
 
     let mut cards: Vec<Value> = rows.iter().map(|row| row.card(&collections)).collect();
-    add_covers(&app.pool, &Site::current(&app.pool).await?, &mut cards).await?;
+    add_covers(&app.pool, &Site::current(&app.pool).await?, true, &mut cards).await?;
     if !filter.terms.is_empty() {
         let ids: Vec<Uuid> = rows.iter().map(|row| row.document_id).collect();
         let bodies: Vec<(Uuid, String)> =
@@ -148,7 +148,7 @@ pub async fn articles(State(app): State<App>, RawQuery(raw): RawQuery) -> Answer
         let bodies: HashMap<Uuid, String> = bodies.into_iter().collect();
         for (card, row) in cards.iter_mut().zip(&rows) {
             let body = bodies.get(&row.document_id).map_or("", String::as_str);
-            card["matches"] = text::match_details(&filter.terms, &row.title, body, &row.format);
+            card["matches"] = text::match_details(&filter.terms, &row.title, text::Labels::default(), body, &row.format);
         }
     }
     web::ok(json!({ "results": cards, "page": page, "pages": pages, "count": count }))
@@ -180,7 +180,7 @@ pub async fn nav(State(app): State<App>) -> Answer {
         .into_iter()
         .map(|(id, title, collection, at)| json!({ "document_id": id, "title": title, "collection_id": collection, "published_at": web::time(at) }))
         .collect();
-    add_covers(&app.pool, &Site::current(&app.pool).await?, &mut articles).await?;
+    add_covers(&app.pool, &Site::current(&app.pool).await?, true, &mut articles).await?;
     web::ok(json!({ "collections": public_tree(&app.pool, &collections).await?, "articles": articles }))
 }
 
@@ -254,7 +254,7 @@ pub async fn article(State(app): State<App>, Id(id): Id) -> Answer {
 }
 
 /// 精選中而且仍然公開的文章，依順序。
-async fn featured_ids(pool: &PgPool) -> sqlx::Result<Vec<Uuid>> {
+pub async fn featured_ids(pool: &PgPool) -> sqlx::Result<Vec<Uuid>> {
     sqlx::query_scalar(
         "SELECT f.document_id FROM documents_featuredarticle f JOIN documents_articlepublication p ON p.document_id = f.document_id
          JOIN documents_document d ON d.id = f.document_id WHERE NOT d.is_trashed ORDER BY f.position",
@@ -270,7 +270,7 @@ async fn cards_for(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<Vec<Value>> {
     let collections = Collections::load(pool).await?;
     let mut cards: Vec<Value> =
         ids.iter().filter_map(|id| rows.iter().find(|row| row.document_id == *id)).map(|row| row.card(&collections)).collect();
-    add_covers(pool, &Site::current(pool).await?, &mut cards).await?;
+    add_covers(pool, &Site::current(pool).await?, true, &mut cards).await?;
     Ok(cards)
 }
 
@@ -279,7 +279,7 @@ pub async fn featured(State(app): State<App>) -> Answer {
     web::ok(json!({ "results": cards_for(&app.pool, &ids).await? }))
 }
 
-fn today(app: &App) -> NaiveDate {
+pub fn today(app: &App) -> NaiveDate {
     Utc::now().with_timezone(&app.config.time_zone).date_naive()
 }
 

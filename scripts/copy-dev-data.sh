@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 把 km 開發站的資料庫複製到 Rust 版自己的資料庫。只讀取開發站；Rust 版原有的資料會被換掉。
-# 資料直接從一個容器流到另一個，不會在磁碟留下備份檔。
+# 把 km 開發站的資料庫和文件檔案複製到 Rust 版。只讀取開發站；Rust 版原有的資料庫會被換掉。
+# 文件檔案放在 data/documents/，不進 git。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 KM_DIR=${KM_DIR:-../km}
@@ -14,3 +14,8 @@ docker compose --project-directory "$KM_DIR" exec -T db \
   sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges' \
   | docker compose exec -T db psql -q -U hub -d hub -v ON_ERROR_STOP=1 >/dev/null
 docker compose exec -T db psql -U hub -d hub -Atc 'ANALYZE' -c "SELECT count(*) || ' 份文件' FROM documents_document"
+mkdir -p -m 700 data data/documents
+docker compose --project-directory "$KM_DIR" exec -T backend \
+  sh -c 'cd "${DOCUMENT_STORAGE:-/var/lib/knowledge-hub/documents}" && tar -cf - --exclude=./staging .' \
+  | tar -xf - -C data/documents --no-same-owner --skip-old-files
+du -sh data/documents

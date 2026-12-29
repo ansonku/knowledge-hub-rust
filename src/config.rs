@@ -1,6 +1,6 @@
 //! 設定，全部來自環境變數；名稱沿用 Django 版。
 
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 use axum::http::{HeaderMap, header};
 use chrono_tz::Tz;
@@ -27,6 +27,8 @@ pub struct Config {
     /// 和備份服務共用的檔案。
     pub state: PathBuf,
     pub max_batch: i64,
+    /// 在這台電腦上開發時，HTML 文件不必開啟網站設定就能執行。
+    pub local_html_preview: bool,
 }
 
 pub struct Smtp {
@@ -75,6 +77,7 @@ impl Config {
             documents: var("DOCUMENT_STORAGE", "/var/lib/knowledge-hub/documents").into(),
             state: var("STATE_DIR", "/var/lib/knowledge-hub/state").into(),
             max_batch: var("DOCUMENT_MAX_BATCH", "20").parse()?,
+            local_html_preview: var("LOCAL_HTML_PREVIEW", "false").to_lowercase() == "true",
         })
     }
 
@@ -86,6 +89,14 @@ impl Config {
     pub fn allows_host(&self, headers: &HeaderMap) -> bool {
         let Some(host) = headers.get(header::HOST).and_then(|value| value.to_str().ok()) else { return false };
         self.allows_name(host)
+    }
+
+    /// 這個網站的所有網域，用來認出連到自己的連結。
+    pub fn host_names(&self) -> HashSet<String> {
+        let origin = self.public_origin.split_once("://").map_or("", |(_, place)| place);
+        let own = origin.split(['/', ':']).next().unwrap_or("").to_lowercase();
+        let others = self.allowed_hosts.iter().filter(|host| *host != "*").map(|host| host.trim_start_matches('.').to_string());
+        others.chain([own]).filter(|host| !host.is_empty()).collect()
     }
 
     pub fn allows_name(&self, host: &str) -> bool {

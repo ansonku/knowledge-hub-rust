@@ -39,6 +39,7 @@ pub struct Site {
     html_max_mb: Option<i16>,
     image_max_mb: Option<i16>,
     video_max_mb: Option<i16>,
+    pub storage_limit: Option<i64>,
 }
 
 impl Default for Site {
@@ -70,6 +71,7 @@ impl Default for Site {
             html_max_mb: None,
             image_max_mb: None,
             video_max_mb: None,
+            storage_limit: None,
         }
     }
 }
@@ -114,6 +116,12 @@ impl Site {
         .execute(&mut *db)
         .await?;
         sqlx::query_as("SELECT * FROM documents_sitesettings WHERE id = 1 FOR UPDATE").fetch_one(db).await
+    }
+
+    /// 一份文件最多幾 MB。
+    pub fn document_mb(&self, format: &str) -> i64 {
+        let chosen = if format == "html" { self.html_max_mb } else { self.markdown_max_mb };
+        chosen.filter(|&mb| mb != 0).map_or(50, i64::from)
     }
 
     /// 瀏覽器在上傳前檢查的大小限制。

@@ -617,6 +617,8 @@ pub async fn missing(app: App, parts: Parts) -> Response {
 pub enum Need {
     Anyone,
     Member,
+    /// 成員可以看，Editor 和 Admin 才能改。
+    Editor,
     Admin,
 }
 
@@ -636,6 +638,7 @@ pub async fn api(State(gate): State<Gate>, request: Request, next: Next) -> Resp
         Err(error) => return Error::from(error).into_response(),
     };
     parts.extensions.insert(visit.clone());
+    let parts_method = &visit.method;
     let request = Request::from_parts(parts, body);
     let user = visit.user();
     let refused = match user.as_ref().and_then(|_| visit.csrf_error()) {
@@ -644,6 +647,12 @@ pub async fn api(State(gate): State<Gate>, request: Request, next: Next) -> Resp
             (Need::Anyone, _) => Ok(()),
             (_, None) => Err(Error::SignedOut),
             (Need::Member, Some(_)) => Ok(()),
+            (Need::Editor, Some(user))
+                if user.role == Role::Viewer && !matches!(*parts_method, Method::GET | Method::HEAD | Method::OPTIONS) =>
+            {
+                Err(Error::Forbidden)
+            }
+            (Need::Editor, Some(_)) => Ok(()),
             (Need::Admin, Some(user)) if user.role != Role::Admin => Err(Error::Forbidden),
             (Need::Admin, Some(user)) => match user.must_set_up_mfa(&visit.app.pool).await {
                 Ok(false) => Ok(()),

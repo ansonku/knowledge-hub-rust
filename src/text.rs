@@ -61,7 +61,7 @@ fn clean(text: &str, rules: &Rules) -> String {
 }
 
 /// Python 的空白比 Rust 多出 \x1c–\x1f。
-fn is_space(c: char) -> bool {
+pub fn is_space(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
 }
 
@@ -110,12 +110,25 @@ fn fold(text: &str) -> String {
     caseless::default_case_fold_str(text)
 }
 
+/// 文件所在的集合和標籤。公開文章不使用，所以是空的。
+#[derive(Clone, Copy, Default)]
+pub struct Labels<'a> {
+    pub collection: &'a str,
+    pub tags: &'a [String],
+}
+
 /// 搜尋結果符合了哪些欄位，以及內文片段。只能傳入這位讀者看得到的文字。
-pub fn match_details(terms: &[String], title: &str, body: &str, format: &str) -> Value {
+pub fn match_details(terms: &[String], title: &str, labels: Labels, body: &str, format: &str) -> Value {
     let contains = |value: &str, term: &String| fold(value).contains(&fold(term));
     let mut fields = Vec::new();
     if terms.iter().any(|term| contains(title, term)) {
         fields.push("title");
+    }
+    if terms.iter().any(|term| contains(labels.collection, term)) {
+        fields.push("collection");
+    }
+    if terms.iter().any(|term| labels.tags.iter().any(|tag| contains(tag, term))) {
+        fields.push("tags");
     }
     let text = if format == "md" { normalize(&clean(body, &SNIPPET_NOISE)) } else { normalize(body) };
     let text = without_title(text, title);
@@ -214,14 +227,14 @@ mod tests {
     fn snippets_show_words_that_are_far_apart() {
         let text = format!("甲{}乙", "。".repeat(300));
         let terms = [String::from("甲"), String::from("乙")];
-        let details = match_details(&terms, "", &text, "text");
+        let details = match_details(&terms, "", Labels::default(), &text, "text");
         assert_eq!(details["snippets"].as_array().unwrap().len(), 2);
     }
 
     #[test]
     fn search_words_are_not_patterns() {
-        let details = match_details(&[String::from("a.c")], "", "abc a.c", "text");
+        let details = match_details(&[String::from("a.c")], "", Labels::default(), "abc a.c", "text");
         assert_eq!(details["snippets"][0], "abc a.c");
-        assert_eq!(match_details(&[String::from("(")], "", "abc", "text")["fields"], json!([]));
+        assert_eq!(match_details(&[String::from("(")], "", Labels::default(), "abc", "text")["fields"], json!([]));
     }
 }
