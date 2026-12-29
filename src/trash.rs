@@ -172,6 +172,15 @@ pub async fn delete(State(app): State<App>, visit: Visit, Id(id): Id, request: R
     }
     db.commit().await?;
 
+    if !finish(&app, id).await? {
+        let body = json!({ "detail": "已永久移除文件紀錄，檔案清理等待重試。" });
+        return Ok((StatusCode::ACCEPTED, Json(body)).into_response());
+    }
+    Ok(web::empty(StatusCode::NO_CONTENT))
+}
+
+/// 刪掉已經永久刪除的文件的檔案；刪不掉時回傳 false，之後可以再試。
+pub async fn finish(app: &App, id: Uuid) -> Result<bool, Error> {
     let mut db = app.pool.begin().await?;
     versions::share_files(&mut db).await?;
     let waiting: Option<Uuid> =
@@ -182,11 +191,10 @@ pub async fn delete(State(app): State<App>, visit: Visit, Id(id): Id, request: R
     if waiting.is_some() {
         let root = app.config.documents.clone();
         if let Err(Error::Broken(_)) = files::work(move || Ok(files::remove_document(&root, id)?)).await {
-            let body = json!({ "detail": "已永久移除文件紀錄，檔案清理等待重試。" });
-            return Ok((StatusCode::ACCEPTED, Json(body)).into_response());
+            return Ok(false);
         }
         sqlx::query("DELETE FROM documents_pendingdocumentdeletion WHERE document_id = $1").bind(id).execute(&mut *db).await?;
     }
     db.commit().await?;
-    Ok(web::empty(StatusCode::NO_CONTENT))
+    Ok(true)
 }

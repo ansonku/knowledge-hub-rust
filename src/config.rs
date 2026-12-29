@@ -29,6 +29,14 @@ pub struct Config {
     pub max_batch: i64,
     /// 在這台電腦上開發時，HTML 文件不必開啟網站設定就能執行。
     pub local_html_preview: bool,
+    /// 設定了就優先於管理中心存的 Bot token。
+    pub telegram_token: Option<String>,
+    pub telegram_api: String,
+    /// 備份放在哪裡；要和文件在同一個磁碟，才能用硬連結。
+    pub backups: PathBuf,
+    /// 程式的版本，寫進備份裡。
+    pub revision: String,
+    pub hub_version: String,
 }
 
 pub struct Smtp {
@@ -77,6 +85,11 @@ impl Config {
             documents: var("DOCUMENT_STORAGE", "/var/lib/knowledge-hub/documents").into(),
             state: var("STATE_DIR", "/var/lib/knowledge-hub/state").into(),
             max_batch: var("DOCUMENT_MAX_BATCH", "20").parse()?,
+            backups: var("BACKUP_ROOT", "/srv/deploy/backups/site").into(),
+            revision: var("HUB_REVISION", ""),
+            hub_version: var("HUB_VERSION", ""),
+            telegram_api: var("TELEGRAM_API_BASE", "https://api.telegram.org").trim_end_matches('/').to_string(),
+            telegram_token: Some(var("TELEGRAM_BOT_TOKEN", "").trim().to_string()).filter(|token| !token.is_empty()),
             local_html_preview: var("LOCAL_HTML_PREVIEW", "false").to_lowercase() == "true",
         })
     }

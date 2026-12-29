@@ -50,6 +50,11 @@ static PAGES: LazyLock<Environment<'static>> = LazyLock::new(|| {
     pages
 });
 
+/// 不需要資料庫的頁面。
+pub fn plain(name: &str, values: Value) -> Result<String, minijinja::Error> {
+    PAGES.get_template(name)?.render(values)
+}
+
 pub fn html(text: String) -> Value {
     Value::from_safe_string(text)
 }

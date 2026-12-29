@@ -17,6 +17,7 @@ use crate::App;
 
 pub type Answer = Result<Response, Error>;
 
+#[derive(Debug)]
 pub enum Error {
     /// 找不到資料；內容是 Django 的模型名稱，用來組出相同的訊息。
     Missing(&'static str),
@@ -238,7 +239,9 @@ pub async fn guard(State(app): State<App>, mut request: Request, next: Next) -> 
     if api && !is_taxonomy && request.method() == Method::HEAD {
         *request.method_mut() = Method::OPTIONS;
     }
-    let mut response = if api && from_elsewhere(request.headers()) {
+    let mut response = if let Some(blocked) = crate::maintenance::block(&app, request.uri().path()) {
+        blocked
+    } else if api && from_elsewhere(request.headers()) {
         (StatusCode::FORBIDDEN, Json(json!({ "detail": "此 API 僅供本站使用。" }))).into_response()
     } else if let Some(blocked) = crate::setup::block(&app, request.uri().path()).await {
         blocked

@@ -14,9 +14,9 @@ use uuid::Uuid;
 use crate::{
     App, activity,
     documents::{self, Changes, VISIBLE},
-    files::{self, Staged},
+    files::{self, Staged, Upload},
     input::{self, Fields, Input, Text},
-    links, quota,
+    links, notices, quota,
     reading_copy::reading_copy,
     site::Site,
     text,
@@ -123,8 +123,8 @@ fn refuse<T>(name: &str, problem: &str) -> Result<T, Error> {
 }
 
 /// 檢查檔案種類、權限、大小和空間，然後計算內容。
-async fn accept(app: &App, user: &User, form: &UploadForm, input: Input) -> Result<(Staged, String, String), Error> {
-    let Some(upload) = input.file else { return Err(Error::Broken("沒有檔案")) };
+async fn accept(app: &App, user: &User, form: &UploadForm, file: Option<Upload>) -> Result<(Staged, String, String), Error> {
+    let Some(upload) = file else { return Err(Error::Broken("沒有檔案")) };
     let name = upload.name.clone();
     let suffix = files::split_name(&name).1.to_lowercase();
     let format = match suffix.as_str() {
@@ -192,6 +192,7 @@ async fn insert_document(
     .bind(presentation)
     .execute(&mut *db)
     .await?;
+    notices::document_created(db, id).await?;
     documents::set_tags(db, id, changes.tags.as_deref().unwrap_or(&[])).await?;
     Ok(id)
 }
@@ -252,7 +253,7 @@ async fn publish(app: &App, db: &mut PgConnection, user: &User, staged: Staged, 
 }
 
 pub async fn add_document(app: &App, user: &User, changes: Changes, form: UploadForm, input: Input) -> Result<Uuid, Error> {
-    let (staged, filename, format) = accept(app, user, &form, input).await?;
+    let (staged, filename, format) = accept(app, user, &form, input.file).await?;
     let visible = documents::visible_to(&app.pool, user).await?;
     let mut db = app.pool.begin().await?;
     lock_content(&mut db, &staged.sha256).await?;
@@ -282,6 +283,20 @@ fn markdown_filename(title: &str) -> String {
 
 /// `presentation` 是哪一種文件：文章、錯題本或連結本。
 pub async fn create_markdown(app: &App, user: &User, changes: Changes, presentation: &str) -> Result<Uuid, Error> {
+    let mut db = app.pool.begin().await?;
+    let document = create_markdown_in(app, &mut db, user, changes, presentation).await?;
+    db.commit().await?;
+    Ok(document)
+}
+
+/// 同上，和其他改變一起成功或都不做。
+pub async fn create_markdown_in(
+    app: &App,
+    db: &mut PgConnection,
+    user: &User,
+    changes: Changes,
+    presentation: &str,
+) -> Result<Uuid, Error> {
     let title = changes.title.as_deref().unwrap_or("");
     let title = title.split(text::is_space).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
     if title.is_empty() {
@@ -289,13 +304,11 @@ pub async fn create_markdown(app: &App, user: &User, changes: Changes, presentat
     }
     let (root, content) = (app.config.documents.clone(), format!("# {title}\n\n"));
     let staged = files::work(move || Staged::from_bytes(&root, content.as_bytes(), "md")).await?;
-    let mut db = app.pool.begin().await?;
-    lock_content(&mut db, &staged.sha256).await?;
-    let document = insert_document(&mut db, user, &title, "md", presentation, &changes).await?;
+    lock_content(db, &staged.sha256).await?;
+    let document = insert_document(db, user, &title, "md", presentation, &changes).await?;
     let filename = markdown_filename(&title);
     let new = New { document, number: 1, format: "md", filename: &filename, note: "", source: "create", from: None };
-    publish(app, &mut db, user, staged, new).await?;
-    db.commit().await?;
+    publish(app, db, user, staged, new).await?;
     Ok(document)
 }
 
@@ -318,11 +331,17 @@ async fn lock_current(db: &mut PgConnection, document: Uuid) -> Result<Stored, E
     current.ok_or(Error::Broken("文件沒有目前的版本"))
 }
 
-async fn add_version(app: &App, user: &User, document: Uuid, form: UploadForm, input: Input) -> Result<(), Error> {
-    let (staged, mut filename, format) = accept(app, user, &form, input).await?;
-    let mut db = app.pool.begin().await?;
-    lock_content(&mut db, &staged.sha256).await?;
-    let current = lock_current(&mut db, document).await?;
+async fn add_version(
+    app: &App,
+    db: &mut PgConnection,
+    user: &User,
+    document: Uuid,
+    form: UploadForm,
+    file: Option<Upload>,
+) -> Result<(), Error> {
+    let (staged, mut filename, format) = accept(app, user, &form, file).await?;
+    lock_content(db, &staged.sha256).await?;
+    let current = lock_current(db, document).await?;
     if current.format != format {
         return refuse("file", "新版本必須維持原始文件格式。");
     }
@@ -340,9 +359,38 @@ async fn add_version(app: &App, user: &User, document: Uuid, form: UploadForm, i
     }
     let source = if form.base.is_some() { "markdown_edit" } else { "upload" };
     let new = New { document, number: current.number + 1, format: &format, filename: &filename, note: &form.note, source, from: None };
-    publish(app, &mut db, user, staged, new).await?;
-    db.commit().await?;
+    publish(app, db, user, staged, new).await?;
     Ok(())
+}
+
+/// 由程式改寫目前的內文，存成新版本；`change` 回傳 None 就不存。剛好有人先存了新版本時，用新的內文再試。
+pub async fn rewrite(
+    app: &App,
+    db: &mut PgConnection,
+    user: &User,
+    document: Uuid,
+    note: &str,
+    change: impl Fn(&str) -> Option<String>,
+) -> Result<(), Error> {
+    let mut tries = 3;
+    loop {
+        let current: Stored = sqlx::query_as(
+            "SELECT v.id, v.number, v.path, v.filename, v.sha256, v.size, d.format FROM documents_document d
+             JOIN documents_version v ON v.id = d.current_version_id WHERE d.id = $1",
+        )
+        .bind(document)
+        .fetch_one(&mut *db)
+        .await?;
+        let (base, name) = (current.id, current.filename.clone());
+        let Some(content) = change(&body(app, document, current).await?.0) else { return Ok(()) };
+        let file = Upload::of(app, name, content.into_bytes()).await?;
+        let form = UploadForm { note: note.into(), force: true, base: Some(base) };
+        tries -= 1;
+        match add_version(app, db, user, document, form, Some(file)).await {
+            Err(Error::Status(StatusCode::CONFLICT, _)) if tries > 0 => {}
+            done => return done,
+        }
+    }
 }
 
 async fn receive(app: &App, visit: &Visit, document: Uuid, request: Request, is_edit: bool) -> Answer {
@@ -352,7 +400,9 @@ async fn receive(app: &App, visit: &Visit, document: Uuid, request: Request, is_
     let mut fields = input.fields();
     let form = UploadForm::read(&input, &mut fields, is_edit);
     fields.done()?;
-    add_version(app, &user, document, form, input).await?;
+    let mut db = app.pool.begin().await?;
+    add_version(app, &mut db, &user, document, form, input.file).await?;
+    db.commit().await?;
     documents::created(documents::payload(app, &user, document).await?)
 }
 

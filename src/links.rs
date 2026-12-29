@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     sync::LazyLock,
 };
 
@@ -25,41 +26,40 @@ use crate::{
 static TARGET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new("(?i)/(?:app/docs|read|articles)/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})").expect("固定的規則")
 });
-static VIDEO: LazyLock<Regex> =
+pub static VIDEO: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("/api/videos/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/").expect("固定的規則"));
 
-/// 去掉 ``` 或 ~~~ 圍起來的區塊；沒有結束的一直到最後。
-fn without_fences(text: &str) -> String {
+/// ``` 或 ~~~ 圍起來的區塊在哪裡；沒有結束的一直到最後。
+fn fences(text: &str) -> Vec<Range<usize>> {
     let fence = |line: &str| {
         let inner = line.trim_start_matches(' ');
         let mark = inner.chars().next().filter(|c| line.len() - inner.len() <= 3 && matches!(c, '`' | '~'))?;
         let length = inner.chars().take_while(|&c| c == mark).count();
         (length >= 3).then(|| (mark, length, inner[length..].to_string()))
     };
-    let mut out = String::with_capacity(text.len());
-    let mut open: Option<(char, usize)> = None;
+    let mut found = Vec::new();
+    let mut open: Option<(char, usize, usize)> = None;
+    let mut at = 0;
     for line in text.split_inclusive('\n') {
         let (content, ends) = line.strip_suffix('\n').map_or((line, false), |content| (content, true));
         match (open, fence(content)) {
-            (None, Some((mark, length, _))) if ends => {
-                open = Some((mark, length));
-                out.push('\n');
-            }
-            (Some((mark, length)), Some((this, count, rest)))
+            (None, Some((mark, length, _))) if ends => open = Some((mark, length, at)),
+            (Some((mark, length, start)), Some((this, count, rest)))
                 if this == mark && count >= length && rest.trim_start_matches(['`', '~']).trim_matches([' ', '\t']).is_empty() =>
             {
                 open = None;
-                out.push_str(if ends { "\n" } else { "" });
+                found.push(start..at + content.len());
             }
-            (Some(_), _) => {}
-            (None, _) => out.push_str(line),
+            _ => {}
         }
+        at += line.len();
     }
-    out
+    found.extend(open.map(|(_, _, start)| start..text.len()));
+    found
 }
 
-/// 去掉 `…` 裡的文字：兩邊的反引號要一樣多。
-fn without_code(text: &str) -> String {
+/// `…` 在哪裡：兩邊的反引號要一樣多。
+fn codes(text: &str) -> Vec<Range<usize>> {
     let bytes = text.as_bytes();
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut at = 0;
@@ -74,32 +74,61 @@ fn without_code(text: &str) -> String {
     for (index, (_, length)) in runs.iter().enumerate() {
         by_length.entry(*length).or_default().push(index);
     }
-    let mut out = String::with_capacity(text.len());
-    let (mut copied, mut index) = (0, 0);
+    let mut found = Vec::new();
+    let mut index = 0;
     while index < runs.len() {
         let (start, length) = runs[index];
         let closing =
             |wanted: usize| by_length.get(&wanted).and_then(|list| list.get(list.partition_point(|&other| other <= index)).copied());
-        let found = (1..=length).rev().find_map(|wanted| closing(wanted).map(|end| (wanted, end)));
-        match found {
+        match (1..=length).rev().find_map(|wanted| closing(wanted).map(|end| (wanted, end))) {
             Some((wanted, end)) => {
-                out.push_str(&text[copied..start + length - wanted]);
-                out.push(' ');
-                copied = runs[end].0 + wanted;
+                found.push(start + length - wanted..runs[end].0 + wanted);
                 index = end + 1;
             }
             None => index += 1,
         }
     }
+    found
+}
+
+/// 把找到的每一段換成別的文字。
+fn replaced(text: &str, parts: Vec<Range<usize>>, with: impl Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for part in parts {
+        out.push_str(&text[copied..part.start]);
+        out.push_str(&with(&text[part.clone()]));
+        copied = part.end;
+    }
     out + &text[copied..]
+}
+
+/// 程式碼換成一樣長的空白，換行留著，位置和行號才不會變。
+pub fn masked(text: &str) -> String {
+    let blank = |part: &str| part.bytes().map(|byte| if byte == b'\n' { '\n' } else { ' ' }).collect();
+    let text = replaced(text, fences(text), blank);
+    replaced(&text, codes(&text), blank)
 }
 
 /// Markdown 裡連到的文件，依出現的順序；程式碼裡的不算。`hosts` 是這個網站的網域。
 fn linked_ids(text: &str, hosts: &HashSet<String>) -> Vec<Uuid> {
-    let text = without_code(&without_fences(&text.replace("\r\n", "\n").replace('\r', "\n")));
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text = replaced(&text, fences(&text), |_| "\n".into());
+    let text = replaced(&text, codes(&text), |_| " ".into());
+    let mut found = Vec::new();
+    for (id, _) in targets(&text, hosts) {
+        if !found.contains(&id) {
+            found.push(id);
+        }
+    }
+    found
+}
+
+/// 每一個連到文件的網址，以及它從哪裡開始。
+pub fn targets(text: &str, hosts: &HashSet<String>) -> Vec<(Uuid, usize)> {
     let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '/';
     let mut found = Vec::new();
-    for target in TARGET.captures_iter(&text) {
+    for target in TARGET.captures_iter(text) {
         let Some(whole) = target.get(0) else { continue };
         if !text[whole.end()..].chars().next().is_none_or(|c| "/?#)>\"'".contains(c) || is_space(c)) {
             continue;
@@ -110,17 +139,16 @@ fn linked_ids(text: &str, hosts: &HashSet<String>) -> Vec<Uuid> {
             let scheme = ["https://", "http://"].into_iter().find(|scheme| {
                 at.checked_sub(scheme.len()).and_then(|from| before.get(from..at)).is_some_and(|found| found.eq_ignore_ascii_case(scheme))
             })?;
-            (!before[..at - scheme.len()].ends_with(is_word)).then(|| &before[at..])
+            (!before[..at - scheme.len()].ends_with(is_word)).then(|| (&before[at..], at - scheme.len()))
         });
-        match origin {
-            Some(host) if !hosts.contains(&host_name(host)) => continue,
+        let start = match origin {
+            Some((host, _)) if !hosts.contains(&host_name(host)) => continue,
             None if before.ends_with(is_word) => continue,
-            _ => {}
-        }
-        if let Ok(id) = Uuid::parse_str(&target[1])
-            && !found.contains(&id)
-        {
-            found.push(id);
+            Some((_, start)) => start,
+            None => whole.start(),
+        };
+        if let Ok(id) = Uuid::parse_str(&target[1]) {
+            found.push((id, start));
         }
     }
     found

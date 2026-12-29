@@ -183,25 +183,24 @@ pub async fn show(State(app): State<App>, visit: Visit, Id(id): Id) -> Answer {
     Ok(response)
 }
 
-/// 沒有版本使用，而且超過保留時間的影片；以及當機時留下、只收到一半的檔案。
-pub async fn collect(app: &App) -> sqlx::Result<()> {
+/// 沒有版本使用，而且在 `$1` 之前上傳的影片 `v`。
+pub const UNUSED: &str = " v.uploaded_at < $1 AND NOT EXISTS (SELECT 1 FROM documents_versionvideo u WHERE u.video_id = v.id) ";
+
+/// 清掉沒有使用、超過保留時間的影片，回傳數量和大小；以及當機時留下、只收到一半的檔案。
+pub async fn collect(app: &App) -> sqlx::Result<(usize, i64)> {
     let root = app.config.documents.clone();
     let _ = tokio::task::spawn_blocking(move || remove_abandoned(&root)).await;
     let mut db = app.pool.begin().await?;
     versions::lock_files(&mut db).await?;
-    let unused: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
-        "DELETE FROM documents_documentvideo v WHERE v.uploaded_at < $1
-            AND NOT EXISTS (SELECT 1 FROM documents_versionvideo u WHERE u.video_id = v.id) RETURNING v.id, v.document_id, v.format",
-    )
-    .bind(chrono::Utc::now() - grace())
-    .fetch_all(&mut *db)
-    .await?;
+    let sql = format!("DELETE FROM documents_documentvideo v WHERE {UNUSED} RETURNING v.id, v.document_id, v.format, v.size");
+    let unused: Vec<(Uuid, Uuid, String, i64)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(chrono::Utc::now() - grace()).fetch_all(&mut *db).await?;
     db.commit().await?;
     if !unused.is_empty() {
-        files::remove(unused.iter().map(|(id, document, format)| path_of(&app.config.documents, *document, *id, format)).collect());
+        files::remove(unused.iter().map(|(id, document, format, _)| path_of(&app.config.documents, *document, *id, format)).collect());
         println!("已清掉 {} 部沒有使用的影片", unused.len());
     }
-    Ok(())
+    Ok((unused.len(), unused.iter().map(|one| one.3).sum()))
 }
 
 /// 正常的上傳會馬上改名或刪除，所以超過保留時間的一定是當機留下的。

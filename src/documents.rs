@@ -496,10 +496,10 @@ pub struct Changes {
     pub title: Option<String>,
     pub category: Option<Option<Uuid>>,
     pub tags: Option<Vec<Uuid>>,
-    presentation: Option<String>,
-    gallery_layout: Option<String>,
-    cover_image: Option<Option<Uuid>>,
-    cover_crop: Option<Option<(i64, i64, i64)>>,
+    pub presentation: Option<String>,
+    pub gallery_layout: Option<String>,
+    pub cover_image: Option<Option<Uuid>>,
+    pub cover_crop: Option<Option<(i64, i64, i64)>>,
 }
 
 impl Changes {
@@ -542,7 +542,7 @@ pub async fn set_tags(db: &mut PgConnection, document: Uuid, tags: &[Uuid]) -> s
 }
 
 /// 改一份文件的設定並記錄動態。回傳交易成功後可以刪掉的舊封面檔。
-async fn change(
+pub async fn change(
     db: &mut PgConnection,
     app: &App,
     site: &Site,

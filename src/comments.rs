@@ -413,7 +413,6 @@ pub enum Author<'a> {
 }
 
 pub async fn add(
-    app: &App,
     db: &mut PgConnection,
     document: Uuid,
     text: &str,
@@ -482,7 +481,7 @@ pub async fn add(
     .bind((!pending).then_some(now))
     .execute(&mut *db)
     .await?;
-    notices::comment_added(app, db, id).await?;
+    notices::comment_added(db, id).await?;
     if let Some(visitor) = visitor {
         sqlx::query("UPDATE comments_visitor SET name = $2, last_seen_at = $3 WHERE id = $1")
             .bind(visitor)
@@ -590,7 +589,7 @@ async fn accept(app: &App, visit: &Visit, document: Uuid, given: &Given, nonce: 
         }
     };
     let author = Author::Visitor(visitor, &given.name);
-    let id = add(app, &mut db, document, &given.text, author, given.reply_to, now).await?;
+    let id = add(&mut db, document, &given.text, author, given.reply_to, now).await?;
     // 還鎖著的時候記下來，下一位才看得到。
     memory.used_tokens.first(nonce);
     memory.sent.record(&key);
@@ -653,7 +652,7 @@ pub async fn comments(State(app): State<App>, visit: Visit, Id(document): Id, re
         Some(user) => {
             check_member_rate(&app, user.id)?;
             let mut db = app.pool.begin().await?;
-            let id = add(&app, &mut db, document, &given.text, Author::Member(user.id), given.reply_to, notices::now()).await?;
+            let id = add(&mut db, document, &given.text, Author::Member(user.id), given.reply_to, notices::now()).await?;
             db.commit().await?;
             (id, None, None)
         }

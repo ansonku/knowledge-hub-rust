@@ -22,7 +22,7 @@ use crate::{
     App, accounts, django,
     input::{Body, Fields, Text},
     mfa::CODE_LETTERS,
-    passwords,
+    passwords, setup_restore,
     site::Site,
     users::{Role, User, audit, is_username},
     visit::Visit,
@@ -192,31 +192,12 @@ fn checks(app: &App) -> Value {
     })
 }
 
-async fn restore_status(app: &App, visit: &Visit) -> sqlx::Result<Value> {
-    let (backups, online): (i64, bool) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM backups_backuprecord),
-                EXISTS (SELECT 1 FROM backups_backupstate WHERE id = 1 AND worker_seen_at > now() - interval '2 minutes')",
-    )
-    .fetch_one(&app.pool)
-    .await?;
-    let last: Value = std::fs::read(app.config.state.join("last-operation.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-        .unwrap_or_default();
-    let reset = last["operation"] == "reset" && last["status"] == "done";
-    let until = visit.get("setup_restore_permit_until").and_then(|until| until.as_f64());
-    Ok(json!({
-        "backups": backups, "worker_online": online, "permitted": until.is_some_and(|until| accounts::unix_time() < until), "pass": false,
-        "reset_at": if reset { last["finished_at"].clone() } else { Value::Null },
-    }))
-}
-
 pub async fn status(State(app): State<App>, visit: Visit) -> Answer {
     let state = if pending(&app).await { load(&app).await? } else { None };
     let Some(state) = state else { return web::ok(json!({ "required": false })) };
     let left = state.left();
     web::ok(json!({
-        "restore": restore_status(&app, &visit).await?, "required": true, "window_seconds": left.num_seconds(),
+        "restore": setup_restore::status(&app, &visit).await?, "required": true, "window_seconds": left.num_seconds(),
         "code_required": left.is_zero() && !permitted(&visit), "permitted": permitted(&visit), "code_file": code_file(&app).to_string_lossy(),
         "about": about(), "checks": checks(&app),
     }))
@@ -234,21 +215,28 @@ pub async fn verify(State(app): State<App>, visit: Visit, Body(data): Body) -> A
     let code = fields.text("code", Text { most: 40, ..Text::optional() });
     fields.done()?;
     if state.left().is_zero() {
-        let attempts = &app.limits.setup_code;
-        if attempts.get(&visit.address) >= MOST_ATTEMPTS {
-            return Err(Error::TooMany(TOO_MANY, 600));
-        }
-        let code: String = code.unwrap_or_default().to_uppercase().chars().filter(|c| c.is_alphanumeric()).collect();
-        if code.is_empty() || !django::check_password(&code, &state.code_hash).await {
-            let left = MOST_ATTEMPTS.saturating_sub(attempts.add(&visit.address));
-            eprintln!("設定碼不正確（這個來源還可以再試 {left} 次）");
-            let text = if left == 0 { TOO_MANY.to_string() } else { format!("設定碼不正確，還可以再試 {left} 次。") };
-            return Err(Error::Invalid(json!({ "code": text })));
-        }
-        attempts.clear(&visit.address);
+        check_code(&app, &visit, &code.unwrap_or_default()).await?;
     }
     grant(&visit);
     web::ok(json!({ "permitted": true }))
+}
+
+/// 核對設定碼；同一個來源只能錯幾次。
+pub async fn check_code(app: &App, visit: &Visit, code: &str) -> Result<(), Error> {
+    let hash = load(app).await?.map(|state| state.code_hash).unwrap_or_default();
+    let attempts = &app.limits.setup_code;
+    if attempts.get(&visit.address) >= MOST_ATTEMPTS {
+        return Err(Error::TooMany(TOO_MANY, 600));
+    }
+    let code: String = code.to_uppercase().chars().filter(|c| c.is_alphanumeric()).collect();
+    if code.is_empty() || hash.is_empty() || !django::check_password(&code, &hash).await {
+        let left = MOST_ATTEMPTS.saturating_sub(attempts.add(&visit.address));
+        eprintln!("設定碼不正確（這個來源還可以再試 {left} 次）");
+        let text = if left == 0 { TOO_MANY.to_string() } else { format!("設定碼不正確，還可以再試 {left} 次。") };
+        return Err(Error::Invalid(json!({ "code": text })));
+    }
+    attempts.clear(&visit.address);
+    Ok(())
 }
 
 pub async fn complete(State(app): State<App>, visit: Visit, Body(data): Body) -> Answer {

@@ -8,8 +8,6 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone, Utc};
-use chrono_tz::Tz;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
@@ -17,7 +15,7 @@ use sqlx::PgConnection;
 use crate::{
     App,
     connections::Tool,
-    input::{Fields, Text},
+    input::{BAD_TIME, Fields, Text, time_of},
     linkbooks::STATUSES,
     oauth,
     registering::{self, Given, MAX_FOUND, Stop},
@@ -127,64 +125,6 @@ fn as_json(value: &Value) -> String {
     let mut out = Vec::new();
     let _ = value.serialize(&mut serde_json::Serializer::with_formatter(&mut out, Spaced));
     String::from_utf8(out).unwrap_or_default()
-}
-
-const BAD_TIME: &str = "Datetime has wrong format. Use one of these formats instead: YYYY-MM-DDThh:mm[:ss[.uuuuuu]][+HH:MM|-HH:MM|Z].";
-
-/// 工具給的時間。Python 只能表示西元 1 到 9999 年。
-fn time_of(value: &str, zone: Tz) -> Result<DateTime<Utc>, &'static str> {
-    let at = read_time(value, zone).ok_or(BAD_TIME)?;
-    let is_known = |year: i32| (1..=9999).contains(&year);
-    if is_known(at.year()) && is_known(at.with_timezone(&zone).year()) { Ok(at) } else { Err("Datetime value out of range.") }
-}
-
-/// Django 收得下的日期時間；沒有時區時用網站的時區。
-fn read_time(value: &str, zone: Tz) -> Option<DateTime<Utc>> {
-    use std::sync::LazyLock;
-    const ZONE: &str = r"(?P<zone>Z|(?P<sign>[+-])(?P<zh>\d\d)(?::?(?P<zm>\d\d)(?::?(?P<zs>\d\d))?)?)?";
-    static SHAPES: LazyLock<[regex::Regex; 3]> = LazyLock::new(|| {
-        let clock = r"(?:.(?P<h>\d\d)(?::?(?P<i>\d\d)(?::?(?P<s>\d\d)(?:[.,](?P<f>\d+))?)?)?";
-        [
-            format!(r"^(?P<y>\d{{4}})-?(?P<m>\d\d)-?(?P<d>\d\d){clock}{ZONE})?$"),
-            format!(r"^(?P<y>\d{{4}})-?W(?P<w>\d\d)(?:-?(?P<wd>\d))?{clock}{ZONE})?$"),
-            format!(
-                r"^(?P<y>\d{{4}})-(?P<m>\d{{1,2}})-(?P<d>\d{{1,2}})[T ](?P<h>\d{{1,2}}):(?P<i>\d{{1,2}})(?::(?P<s>\d{{1,2}})(?:[.,](?P<f>\d{{1,6}})\d{{0,6}})?)?\s*{ZONE}$"
-            ),
-        ]
-        .map(|shape| regex::Regex::new(&shape).expect("固定的規則"))
-    });
-    let found = SHAPES.iter().find_map(|shape| shape.captures(value))?;
-    let number = |name: &str| found.name(name).map_or(Some(0), |part| part.as_str().parse::<u32>().ok());
-    let year = number("y")? as i32;
-    let date = match found.name("w") {
-        Some(_) => {
-            let day = [chrono::Weekday::Mon, chrono::Weekday::Tue, chrono::Weekday::Wed, chrono::Weekday::Thu, chrono::Weekday::Fri]
-                .into_iter()
-                .chain([chrono::Weekday::Sat, chrono::Weekday::Sun]);
-            let wanted = found.name("wd").map_or(Some(1), |part| part.as_str().parse::<usize>().ok())?;
-            NaiveDate::from_isoywd_opt(year, number("w")?, day.collect::<Vec<_>>().get(wanted.checked_sub(1)?).copied()?)?
-        }
-        None => NaiveDate::from_ymd_opt(year, number("m")?, number("d")?)?,
-    };
-    let fraction: String = found.name("f").map_or("", |part| part.as_str()).chars().chain("000000".chars()).take(6).collect();
-    let time = NaiveTime::from_hms_micro_opt(number("h")?, number("i")?, number("s")?, fraction.parse().ok()?)?;
-    let local = NaiveDateTime::new(date, time);
-    if found.name("zone").is_some() {
-        let seconds = i64::from(number("zh")? * 3600 + number("zm")? * 60 + number("zs")?);
-        if seconds >= 86400 {
-            return None;
-        }
-        let ahead = if found.name("sign").is_some_and(|sign| sign.as_str() == "-") { -seconds } else { seconds };
-        return Some((local - Duration::seconds(ahead)).and_utc());
-    }
-    Some(match zone.from_local_datetime(&local) {
-        LocalResult::Single(at) | LocalResult::Ambiguous(at, _) => at.to_utc(),
-        // 夏令時間跳過的那一小時：用跳之前的時差。
-        LocalResult::None => {
-            let before = zone.from_local_datetime(&(local - Duration::hours(3))).earliest()?;
-            (local - Duration::seconds(before.offset().fix().local_minus_utc().into())).and_utc()
-        }
-    })
 }
 
 /// 執行一個工具：檢查參數，再做事。
@@ -329,28 +269,6 @@ pub async fn endpoint(State(app): State<App>, request: Request) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn times_like_django() {
-        let zone: Tz = "America/Chicago".parse().unwrap();
-        let read = |text: &str| read_time(text, zone).map(web::time);
-        for (text, expected) in [
-            ("2026-12-29", "2026-12-29T06:00:00Z"),
-            ("20261229T101112", "2026-12-29T16:11:12Z"),
-            ("2026-12-29T10:11:12.1234567Z", "2026-12-29T10:11:12.123456Z"),
-            ("2026-12-29T10:11:12,5+0800", "2026-12-29T02:11:12.500000Z"),
-            ("2026-12-29T10:11:12 +08:00", "2026-12-29T02:11:12Z"),
-            ("2026-1-2T3:04", "2026-01-02T09:04:00Z"),
-            ("2026-W01-1", "2025-12-29T06:00:00Z"),
-            ("2026-03-08T02:30:00", "2026-03-08T08:30:00Z"),
-            ("2026-11-01T01:30:00", "2026-11-01T06:30:00Z"),
-        ] {
-            assert_eq!(read(text).as_deref(), Some(expected), "{text}");
-        }
-        for text in ["x", "", "2026-13-01T00:00", "2026-12-29T24:00:00", "2026-12-29T10:11:12+99:00"] {
-            assert_eq!(read(text), None, "{text}");
-        }
-    }
 
     #[test]
     fn json_is_written_like_python() {

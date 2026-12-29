@@ -14,7 +14,7 @@ use tempfile::NamedTempFile;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
-use crate::{django, markup, text, web::Error};
+use crate::{App, django, markup, text, web::Error};
 
 /// 任何一種文件都不能比這個大。
 pub const LARGEST: u64 = 100 * 1024 * 1024;
@@ -24,6 +24,19 @@ pub struct Upload {
     pub name: String,
     pub size: u64,
     pub file: NamedTempFile,
+}
+
+impl Upload {
+    /// 不是從網頁送來的檔案。
+    pub async fn of(app: &App, name: String, content: Vec<u8>) -> Result<Upload, Error> {
+        let root = app.config.documents.clone();
+        work(move || {
+            let mut file = temporary(&root)?;
+            file.write_all(&content)?;
+            Ok(Upload { name, size: content.len() as u64, file })
+        })
+        .await
+    }
 }
 
 /// 檢查過、準備存成版本的內容。

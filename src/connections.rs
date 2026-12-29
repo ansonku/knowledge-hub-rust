@@ -336,8 +336,8 @@ pub async fn update(State(app): State<App>, visit: Visit, Id(id): Id, request: R
     payload(&visit).await
 }
 
-/// 多開放一本書之前，再確認一次是本人。
-async fn confirm(visit: &Visit, user: &User, code: &str, password: &str) -> Result<(), Error> {
+/// 重要的操作之前，再確認一次是本人。
+pub async fn confirm(visit: &Visit, user: &User, code: &str, password: &str) -> Result<(), Error> {
     mfa::confirm(visit, user, code, password).await?.map_err(|refused| match refused {
         mfa::Refused::TooMany => Error::Status(axum::http::StatusCode::TOO_MANY_REQUESTS, refused.text().into()),
         mfa::Refused::Wrong(text) => web::reply(axum::http::StatusCode::FORBIDDEN, json!({ "detail": text, "identity": "True" })).into(),

@@ -117,6 +117,8 @@ pub struct Limits {
     pub used_codes: Once<(uuid::Uuid, String)>,
     pub comments: Comments,
     pub connect: Connect,
+    /// 維護作業一次只能有一個。
+    pub maintenance: tokio::sync::Mutex<()>,
 }
 
 /// AI 工具連線用的部分。
@@ -205,6 +207,7 @@ impl Limits {
             cleanups: Limiter::new(1, minute * 60),
             setup_code: Counter { period: Duration::from_secs(600), seen: Mutex::new(HashMap::new()) },
             used_codes: Once { period: Duration::from_secs(30), seen: Mutex::new(HashMap::new()) },
+            maintenance: tokio::sync::Mutex::new(()),
             connect: Connect {
                 consent: ClockLimiter::new(20, minute),
                 token: ClockLimiter::new(60, minute),

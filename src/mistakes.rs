@@ -9,7 +9,7 @@ use axum::{
 };
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
-use sqlx::{AssertSqlSafe, FromRow, PgConnection, Postgres, QueryBuilder};
+use sqlx::{AssertSqlSafe, FromRow, PgConnection, PgPool, Postgres, QueryBuilder};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
@@ -17,11 +17,11 @@ use crate::{
     App,
     collections::Collections,
     documents::{self, require_editor},
-    images,
+    files, images,
     input::{self, Fields, Input, Text},
     publication::like,
     text,
-    users::{Role, audit},
+    users::{Role, User, audit},
     versions,
     visit::Visit,
     web::{self, Answer, Error, Id},
@@ -55,7 +55,7 @@ fn or_duplicate(error: sqlx::Error) -> Error {
     }
 }
 
-async fn is_enabled(app: &App) -> sqlx::Result<bool> {
+pub async fn is_enabled(app: &App) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM mistakes_mistakesettings WHERE id = 1 AND enabled)").fetch_one(&app.pool).await
 }
 
@@ -231,10 +231,23 @@ pub async fn add(State(app): State<App>, visit: Visit, Id(document): Id, request
     let (stars, reason, note) = read_basics(&mut fields);
     fields.done()?;
     let Some(photo) = input.file else { return Err(no_photo()) };
+    let id = add_photo(&app, &user, document, photo, (stars, reason, note)).await?;
+    images::collect_occasionally(&app).await;
+    answer(&app, id, StatusCode::CREATED).await
+}
+
+/// 一張照片就是一題，放在最後面。
+pub async fn add_photo(
+    app: &App,
+    user: &User,
+    document: Uuid,
+    photo: files::Upload,
+    (stars, reason, note): (Option<i64>, Option<String>, Option<String>),
+) -> Result<Uuid, Error> {
     documents::require(&app.pool, NOTEBOOK, document).await?;
     check_room(&mut *app.pool.acquire().await?, document).await?; // 讀照片之前先看有沒有位置
     // 照片先存好；後面沒有成功時，一天後由平常的清理收走。
-    let (image, _) = images::add(&app, &user, document, photo).await?;
+    let (image, _) = images::add(app, user, document, photo).await?;
     let id = Uuid::new_v4();
     let mut db = app.pool.begin().await?;
     lock_notebook(&mut db, document).await?;
@@ -258,8 +271,19 @@ pub async fn add(State(app): State<App>, visit: Visit, Id(document): Id, request
     .map_err(or_duplicate)?;
     touch(&mut db, document).await?;
     db.commit().await?;
-    images::collect_occasionally(&app).await;
-    answer(&app, id, StatusCode::CREATED).await
+    Ok(id)
+}
+
+/// 這些題目現在是第幾題，由小到大。
+pub async fn numbers(pool: &PgPool, document: Uuid, items: &[Uuid]) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar(
+        "SELECT number FROM (SELECT id, row_number() OVER (ORDER BY position, created_at, id) AS number
+         FROM mistakes_mistakeitem WHERE document_id = $1 AND deleted_at IS NULL) AS n WHERE id = ANY($2) ORDER BY number",
+    )
+    .bind(document)
+    .bind(items)
+    .fetch_all(pool)
+    .await
 }
 
 fn no_photo() -> Error {

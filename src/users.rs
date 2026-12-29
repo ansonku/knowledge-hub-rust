@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     django::{self, ResetSubject},
+    notices,
     passwords::Person,
 };
 
@@ -254,6 +255,11 @@ impl User {
         .await
     }
 
+    /// 顯示的名字；沒有設定時是使用者名稱。
+    pub fn name(&self) -> &str {
+        if self.display_name.is_empty() { &self.username } else { &self.display_name }
+    }
+
     pub fn payload(&self) -> Value {
         json!({ "id": self.id, "username": self.username, "email": self.email, "display_name": self.display_name, "role": self.role.name() })
     }
@@ -269,10 +275,10 @@ pub async fn audit(db: &mut PgConnection, action: &str, target: Uuid, actor: Opt
         .bind(action)
         .bind(target)
         .bind(actor)
-        .bind(metadata)
-        .execute(db)
+        .bind(&metadata)
+        .execute(&mut *db)
         .await?;
-    Ok(())
+    notices::audited(db, action, target, actor, &metadata).await
 }
 
 /// 帳號對自己做的事。

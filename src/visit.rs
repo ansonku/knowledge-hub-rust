@@ -328,7 +328,7 @@ impl Visit {
         lock(&self.set_cookies).push(cookie);
     }
 
-    fn drop_cookie(&self, name: &str) {
+    pub fn drop_cookie(&self, name: &str) {
         lock(&self.set_cookies).push(format!("{name}=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=Lax"));
     }
 
@@ -341,6 +341,12 @@ impl Visit {
     /// 已登入的帳號；用在確定登入之後。
     pub fn member(&self) -> Result<Arc<User>, Error> {
         self.user().ok_or(Error::SignedOut)
+    }
+
+    /// 可以做管理工作的帳號；用在任何人都看得到、但只有管理員能改的網址。
+    pub async fn require_admin(&self) -> Result<Arc<User>, Error> {
+        let user = self.user().filter(|user| user.role == Role::Admin).ok_or(Error::Forbidden)?;
+        if user.must_set_up_mfa(&self.app.pool).await? { Err(Error::MfaRequired) } else { Ok(user) }
     }
 
     fn sign(&self, user: &User) {
@@ -645,6 +651,12 @@ pub async fn api(State(gate): State<Gate>, request: Request, next: Next) -> Resp
     if matches!(gate.need, Need::HiddenAdmin | Need::Anyone)
         && let Ok(params) = RawPathParams::from_request_parts(&mut parts, &()).await
         && params.iter().any(|(_, value)| !is_id(value))
+    {
+        return web::no_such_page();
+    }
+    // 編號一定要是數字，否則沒有這個網址。
+    if let Ok(params) = RawPathParams::from_request_parts(&mut parts, &()).await
+        && params.iter().any(|(name, value)| name == "number" && !value.bytes().all(|byte| byte.is_ascii_digit()))
     {
         return web::no_such_page();
     }

@@ -3,6 +3,13 @@
 mod accounts;
 mod activity;
 mod addresses;
+mod admin;
+mod backup_command;
+mod backup_schedule;
+mod backup_store;
+mod backup_worker;
+mod backups;
+mod chat;
 mod collections;
 mod comment_review;
 mod comment_rules;
@@ -14,16 +21,21 @@ mod css;
 mod django;
 mod documents;
 mod files;
+mod gallery_block;
 mod images;
 mod input;
 mod limits;
+mod link_check;
 mod linkbook_api;
 mod linkbooks;
 mod links;
 mod mail;
+mod maintenance;
 mod markup;
 mod mcp;
 mod members;
+mod messaging;
+mod messenger;
 mod mfa;
 mod mistakes;
 mod notices;
@@ -39,9 +51,14 @@ mod quota;
 mod reading;
 mod reading_copy;
 mod registering;
+mod restore;
 mod setup;
+mod setup_restore;
+mod shared_state;
 mod site;
+mod system;
 mod taxonomy;
+mod telegram;
 mod text;
 mod trash;
 mod users;
@@ -97,6 +114,7 @@ pub fn routes(app: App) -> Router {
         .route("/articles/{id}/", get(publication::article_page))
         .method_not_allowed_fallback(web::method_not_allowed);
     let accounts = Router::new()
+        .route("/", get(accounts::home))
         .route("/accounts/", get(accounts::index))
         .route("/accounts/login/", get(accounts::login).post(accounts::login))
         .route("/accounts/logout/", get(accounts::logout).post(accounts::logout))
@@ -142,8 +160,12 @@ pub fn routes(app: App) -> Router {
         router.method_not_allowed_fallback(web::method_not_allowed).layer(middleware::from_fn_with_state(gate, visit::api))
     };
     let open = Router::new()
-        .route("/api/site/", get(site::settings))
+        .route("/api/site/", get(site::settings).patch(site::settings))
         .route("/api/setup/verify", post(setup::verify))
+        .route("/api/setup/restore/verify", post(setup_restore::verify))
+        .route("/api/setup/restore/backups", get(setup_restore::list))
+        .route("/api/setup/restore", post(setup_restore::start))
+        .route("/api/setup/takeover", get(setup_restore::takeover).post(setup_restore::takeover))
         .route("/api/setup/complete", post(setup::complete));
     let public_comments = Router::new()
         .route("/api/public/articles/{id}/comments/", get(comments::comments).post(comments::comments))
@@ -215,6 +237,30 @@ pub fn routes(app: App) -> Router {
         .route("/api/trash/{id}/delete/", post(trash::delete))
         .route("/api/admin/mistakes/", get(mistakes::settings).put(mistakes::settings))
         .route("/api/admin/linkbooks/", get(linkbook_api::settings).put(linkbook_api::settings))
+        .route("/api/site/notice/", put(site::notice))
+        .route("/api/site/gallery/", put(site::gallery))
+        .route("/api/site/cover/", put(site::cover))
+        .route("/api/site/wording/", put(site::wording))
+        .route("/api/admin/about/", get(admin::about))
+        .route("/api/admin/getting-started/", get(admin::getting_started))
+        .route("/api/admin/audit/", get(admin::audit_feed))
+        .route("/api/admin/system/", get(system::status))
+        .route("/api/admin/system/maintenance/", post(system::maintenance))
+        .route("/api/admin/messaging/", get(messaging::show))
+        .route("/api/admin/messaging/token/", put(messaging::token).delete(messaging::token))
+        .route("/api/admin/messaging/link/", post(messaging::link).delete(messaging::link))
+        .route("/api/admin/messaging/link/{number}/", get(messaging::link_status))
+        .route("/api/admin/messaging/events/", put(messaging::events))
+        .route("/api/admin/messaging/test/", post(messaging::send_test))
+        .route("/api/admin/messaging/uploads/", put(messaging::update_uploads))
+        .route("/api/admin/backups/", get(backups::index).post(backups::index))
+        .route("/api/admin/backups/schedule/", put(backups::schedule))
+        .route("/api/admin/backups/failures/{number}/", delete(backups::dismiss))
+        .route("/api/admin/backups/{name}/", delete(backups::delete))
+        .route("/api/admin/backups/{name}/restore", post(backups::restore))
+        .route("/api/admin/site/", get(backups::site))
+        .route("/api/admin/site/reset", post(backups::reset))
+        .route("/api/admin/storage/", get(quota::storage).put(quota::storage))
         .route("/api/admin/public-overview/", get(publishing::overview))
         .route("/api/admin/featured/", get(publishing::featured).put(publishing::featured));
     let linkbooks = Router::new()
@@ -241,6 +287,7 @@ pub fn routes(app: App) -> Router {
         .layer(DefaultBodyLimit::disable());
     // Django 版沒有規定這些回應要不要暫存。
     let links = Router::new()
+        .route("/api/admin/broken-links/", get(link_check::broken_links))
         .route("/api/documents/resolve/", get(links::states))
         .route("/api/documents/incoming-links/", get(links::incoming))
         .route("/api/documents/{id}/links/", get(links::of_document))
@@ -269,6 +316,8 @@ pub fn routes(app: App) -> Router {
         .merge(links)
         .merge(connect)
         .route("/preview/{token}/", any(preview::show))
+        .route("/api/maintenance", any(maintenance::status))
+        .route("/maintenance/", any(maintenance::page))
         .merge(health)
         .with_state(app)
 }
@@ -295,8 +344,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("清掉 {} 則留言", comments::purge(&pool).await?);
         return Ok(());
     }
-    let listener = tokio::net::TcpListener::bind(&config.listen).await?;
-    println!("已啟動：http://{}", config.listen);
+    let _ = notices::ORIGIN.set(config.public_origin.clone());
     let app = App {
         limits: Arc::new(Limits::new()),
         settled: Arc::default(),
@@ -305,22 +353,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config: Arc::new(config),
         views: Arc::new(Limiter::new(120, Duration::from_secs(3600))),
     };
-    tokio::spawn(clean_up(app.pool.clone()));
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match arguments.first().map(String::as_str) {
+        None => {}
+        Some("messenger") => {
+            return tokio::select! {
+                result = messenger::run(app) => result.map_err(|error| format!("{error:?}").into()),
+                () = stop() => Ok(()),
+            };
+        }
+        Some("backup-worker") => {
+            return tokio::select! {
+                result = backup_worker::run(app) => result,
+                () = stop() => Ok(()),
+            };
+        }
+        Some("backup") => std::process::exit(backup_command::run(&app, &arguments[1..]).await),
+        Some(other) => return Err(format!("沒有這個指令：{other}（可以用 messenger、backup-worker、backup、clear-comments）").into()),
+    }
+    let listener = tokio::net::TcpListener::bind(&app.config.listen).await?;
+    println!("已啟動：http://{}", app.config.listen);
     if let Err(error) = setup::prepare(&app).await {
         eprintln!("無法確認首次設定的狀態：{error}");
     }
     axum::serve(listener, router(app).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop()).await?;
     Ok(())
-}
-
-/// 每小時清掉刪除滿一天的留言（Django 版由 messenger 服務做）。
-async fn clean_up(pool: PgPool) {
-    loop {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-        if let Err(error) = comments::purge(&pool).await {
-            eprintln!("無法清理留言：{error}");
-        }
-    }
 }
 
 /// Ctrl+C 或 docker stop：先處理完手上的請求再結束。

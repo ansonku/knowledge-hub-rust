@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::{
     django::{self, Signer},
     input::is_email,
-    mail, members, mfa,
+    mail, members, mfa, notices,
     pages::{self, Field, error_list, html},
     passwords,
     users::{User, audit_self},
@@ -204,6 +204,7 @@ pub async fn reauthenticate(visit: Visit) -> Answer {
                 record(&visit, user.id, "password", &[("reauthenticated", json!(true))]);
                 return resume(&visit).await;
             }
+            notices::login_failed(&mut *visit.app.pool.acquire().await?, &user.email, &visit.address).await?;
             errors.push("不正確的密碼。".into());
         } else {
             errors.push(TOO_MANY.into());
@@ -262,6 +263,11 @@ fn email_problems(email: &str) -> Vec<String> {
     problems
 }
 
+/// 首頁：成員到工作區，訪客到公開站。
+pub async fn home(visit: Visit) -> Answer {
+    Ok(crate::maintenance::never_cached(redirect(if visit.user().is_some() { "/app/" } else { "/articles/" })))
+}
+
 pub async fn index(visit: Visit) -> Answer {
     Ok(redirect(if visit.user().is_some() { HOME } else { LOGIN }))
 }
@@ -292,9 +298,16 @@ pub async fn login(visit: Visit) -> Answer {
                 Some(attempt) => match find_login(&visit, &email, password).await? {
                     Some(user) => {
                         limits.forgive(attempt);
+                        // 停用的帳號密碼正確也算登入失敗。
+                        if !user.is_active {
+                            notices::login_failed(&mut *visit.app.pool.acquire().await?, &email, &visit.address).await?;
+                        }
                         return begin_login(&visit, user, &email).await;
                     }
-                    None => errors.push("您提供的電子郵件地址和／或密碼不正確。".into()),
+                    None => {
+                        notices::login_failed(&mut *visit.app.pool.acquire().await?, &email, &visit.address).await?;
+                        errors.push("您提供的電子郵件地址和／或密碼不正確。".into());
+                    }
                 },
             }
         }

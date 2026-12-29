@@ -16,8 +16,8 @@ SIDES = {DJANGO: ("django", f"km_{os.environ['PAIR']}_django"), RUST: ("rust", f
 FILES = pathlib.Path(os.environ["FILES"])
 ZERO, WORD = "00000000-0000-0000-0000-000000000000", "Rust-test-7391"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-# 之後的階段才會做的部分：Telegram 通知。
-LATER = {"messaging_outbox", "messaging_messengerstate", "django_session", "hub_security_cache"}
+# 只有一邊會用到的表。
+LATER = {"django_session", "hub_security_cache"}
 
 
 def sql(database, query):
@@ -32,7 +32,7 @@ class Side:
 
     def __init__(self, base):
         self.base, (self.folder, self.database) = base, SIDES[base]
-        self.steps, self.names = [], {}
+        self.steps, self.names, self.sums = [], {}, {}
         self.old = set(re.findall(UUID.pattern + r"|\b[0-9a-f]{64}\b", subprocess.run(["docker", "compose", "exec", "-T", "db", "pg_dump", "-U", "hub", "-d", self.database, "--data-only"],
                                                    cwd=HERE.parent, capture_output=True, text=True, check=True).stdout))
         self.people = {name: self.sign_in(name) for name in ("rt-admin", "rt-editor", "rt-viewer")}
@@ -111,10 +111,15 @@ class Side:
                 name = re.sub(r"[^/]+$", "*", name)
             what = "folder"
             if path.is_file():
-                raw, real = path.read_bytes(), str(path.relative_to(root))
-                what = hashlib.sha256(self.plain(raw.decode("latin-1")).encode()).hexdigest()[:12]
+                real, info = str(path.relative_to(root)), path.stat()
+                # 大檔案沒有改過就不再算一次。
+                key = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size, real)
+                if key not in self.sums or info.st_size < 100_000:
+                    raw = path.read_bytes()
+                    self.sums[key] = hashlib.sha256(self.plain(raw.decode("latin-1")).encode()).hexdigest()[:12], hashlib.sha256(raw).hexdigest()
+                what, whole = self.sums[key]
                 if real in sums:
-                    what += " 雜湊值" + ("正確" if sums.pop(real) == hashlib.sha256(raw).hexdigest() else "錯誤")
+                    what += " 雜湊值" + ("正確" if sums.pop(real) == whole else "錯誤")
             found.append(f"{name} {oct(path.stat().st_mode & 0o777)} {what}")
         found += [f"檔案不見了 {self.plain(path)}" for path in sums]
         return sorted(found)

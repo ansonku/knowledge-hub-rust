@@ -15,11 +15,23 @@ scripts/copy-dev-data.sh    # 建立自己的資料庫，並複製開發站的�
 scripts/run.sh              # http://127.0.0.1:18090，用 LISTEN 可以換位址
 ```
 
+網站以外還有兩個服務，和 Django 版一樣各自執行，需要時再開：
+
+```bash
+scripts/run.sh messenger       # Telegram：送出通知、接收照片和按鈕、清理留言的暫存資料
+scripts/run.sh backup-worker   # 執行管理中心排入的備份、刪除、還原和重設，以及自動備份
+```
+
+- 同一個 Bot 只能有一個 messenger 在接收，不要用正式站或開發站正在使用的 Bot token。
+- `backup-worker` 需要 `pg_dump` 和 `psql`（版本要和資料庫相同或更新），資料庫帳號要能建立和刪除資料庫。`BACKUP_ROOT` 和 `DOCUMENT_STORAGE` 要在同一個磁碟，備份才能用連結而不必複製檔案。
+- 還原和重設會換掉整個資料庫和所有文件；開始之前會先自動備份目前的狀態，失敗時自動換回來。
+
 ## 檢查
 
 ```bash
 cargo test                                  # 單元測試
 scripts/check-schema.sh                     # 資料庫結構和 Django 相同
+scripts/save-initial-data.sh                # Django 的資料庫結構有變動時，重新產生 initial-data.sql（重設網站時使用）
 python3 contract-tests/compare.py           # 同一個請求的回應和 Django 相同
 python3 contract-tests/coverage.py          # 完成了多少端點，加 --missing 列出還缺的
 contract-tests/run.sh                       # 公開文章的共用測試
@@ -32,18 +44,24 @@ contract-tests/comments.sh                  # 留言、審核、通知
 contract-tests/mistakes.sh                  # 錯題本
 contract-tests/linkbooks.sh                 # 連結本
 contract-tests/connect.sh                   # AI 工具連線：同意頁、權杖、MCP 工具、管理連線（兩部分同時跑）
+contract-tests/admin.sh                     # 網站設定和管理中心
+contract-tests/messaging.sh [photos|service]    # Telegram 設定頁和通知、傳照片、messenger 服務；連到假的 Telegram
+contract-tests/backups.sh                   # 備份頁、維護頁、首次設定時還原
+contract-tests/backup-service.sh [service|restore|reset]   # backup 指令、自動備份、還原、重設，以及兩個版本互相使用對方的備份
 contract-tests/addresses.sh                 # 連結本的網址規則：兩萬多個樣本的結果和 Django 相同
 ```
 
 `accounts.sh` 會在 Rust 版自己的資料庫重建 `rt-` 開頭的測試帳號，並清掉那裡的次數限制；不會動到開發站。重跑以前要重新啟動 Rust 版，否則上一次猜錯密碼的次數還算著。
 
-`documents.sh`、`media.sh`、`comments.sh`、`mistakes.sh`、`linkbooks.sh` 和 `connect.sh` 各自用複製出來的資料，可以同時執行；要先建立一次測試帳號，再設定 `KEEP_ACCOUNTS=1`，否則後開始的會讓先開始的登出。
+`documents.sh`、`media.sh`、`comments.sh`、`mistakes.sh`、`linkbooks.sh`、`connect.sh`、`admin.sh`、`messaging.sh`、`backups.sh` 和 `backup-service.sh` 各自用複製出來的資料，可以同時執行；要先建立一次測試帳號，再設定 `KEEP_ACCOUNTS=1`，否則後開始的會讓先開始的登出。
 
 `BASE_URL` 指定 Rust 版的位址，`REFERENCE_URL` 指定 Django 的位址。`compare.py` 會大量讀取，但不會寫入資料。
 
 ## 維護
 
-`km-rust clear-comments` 立刻清理留言的暫存資料；伺服器執行時每小時會自動做一次。
+`km-rust clear-comments` 立刻清理留言的暫存資料；messenger 執行時每小時會自動做一次。
+
+`km-rust backup create|list|space|info|delete|check|adopt` 和 `manage.py backup` 的用法、輸出和結束碼相同。
 
 ## 進度
 
@@ -52,19 +70,17 @@ contract-tests/addresses.sh                 # 連結本的網址規則：兩萬�
 - [x] 3. 文件、版本、集合與標籤、回收桶、會員閱讀、發布管理
 - [x] 4. 圖片、影片、HTML 預覽
 - [x] 5. 留言、錯題本、連結本、AI 工具連線（OAuth、MCP）
-- [ ] 6. 網站設定、管理中心、Telegram、備份與還原
+- [x] 6. 網站設定、管理中心、Telegram、備份與還原
 
 ## 已知的差異
 
 - 次數限制放在記憶體，重新啟動後歸零（Django 版放在資料庫）。
 - `/api/` 底下找不到網址時，HTML 外觀比較簡單；`OPTIONS` 回 405，不提供 Django REST framework 的說明。
 - 還沒有 Google 登入：行為和 Django 版沒有設定 `GOOGLE_CLIENT_ID` 時相同，已綁定的帳號也還不能在這裡解除綁定。
-- 首次設定時「從備份還原」和「接手」的部分屬於第 6 階段。
 - 雙因素驗證頁會顯示啟用日期和上次使用的時間；Django 版的範本取錯欄位，這兩項一直是空的。
 - 所有帳號頁面都不讓瀏覽器快取；Django 版只有一部分頁面這樣做。
 - 每日瀏覽數以 America/Chicago 換日，和 Django 版目前的行為相同（它沒有設定 `TIME_ZONE`）。
 - 先檢查權限才接收內容：沒有權限的人送出格式錯誤的內容時得到 403，Django 版會先解析，得到 400。
-- 改文件、發布和留言時還不會送出 Telegram 通知，屬於第 6 階段。
 - 圖片用不同的編碼器重新編碼，所以同一張圖片在兩邊存下來的位元組、`size` 和 `sha256` 不同，格式、尺寸、拍攝時間和動畫的時間相同。同一張圖片先後從兩邊上傳到同一份文件時，會被當成兩張。
 - 內容損壞的 PNG（檢查碼不對）會被拒絕；Django 版只要讀得到像素就會接受。
 - 影片和 Django 版一樣只回 `X-Accel-Redirect`，要經過 Nginx 才會真的送出內容；Nginx 要能讀 `videos/`。
@@ -72,3 +88,7 @@ contract-tests/addresses.sh                 # 連結本的網址規則：兩萬�
 - 公開留言取得代號的網址，id 格式錯誤而且方法不對時回 405，Django 版回 404。
 - 換權杖時網址帶了查詢參數的錯誤回應多了 `Cache-Control: no-store`；拒絕的網頁一律不讓瀏覽器快取。
 - 一個連線勾選的書依加入的順序列出；Django 版沒有規定順序。
+- 還原只接受資料庫遷移和程式完全相同的備份。Django 版可以還原較舊的備份再更新結構，Rust 版沒有資料庫遷移，會拒絕並說明原因。
+- 沒有預期到的錯誤（例如沒有權限寫入），說明文字的細節和 Django 版不同。
+- 篩選操作紀錄時，同時指定成員和文件類的分類會得到空的列表；Django 版會出現 500。
+- 送出訊息時 Bot token 剛好失效，messenger 會留著訊息等恢復；Django 版的服務會結束，靠 Docker 重新啟動。

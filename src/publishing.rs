@@ -16,6 +16,7 @@ use crate::{
     collections::Collections,
     documents,
     input::{Input, Text},
+    notices,
     publication::{POPULAR_DAYS, featured_ids, today},
     site::Site,
     versions::{self, Stored},
@@ -27,17 +28,20 @@ const MAX_FEATURED: usize = 6;
 const SPARK_DAYS: u64 = 15;
 
 async fn record(db: &mut PgConnection, document: Uuid, actor: Uuid, action: &str) -> sqlx::Result<()> {
-    let number: i32 = sqlx::query_scalar(
+    let (number, title): (i32, String) = sqlx::query_as(
         "INSERT INTO documents_articlepublicationaudit (document_id, version_id, version_number, title, actor_id, action, created_at)
          SELECT p.document_id, p.version_id, v.number, p.title, $2, $3, clock_timestamp()
          FROM documents_articlepublication p JOIN documents_version v ON v.id = p.version_id WHERE p.document_id = $1
-         RETURNING version_number",
+         RETURNING version_number, title",
     )
     .bind(document)
     .bind(actor)
     .bind(action)
     .fetch_one(&mut *db)
     .await?;
+    if ["published", "withdrawn"].contains(&action) {
+        notices::publication_changed(db, document, &title, actor, action == "published").await?;
+    }
     let shown = if action == "withdrawn" { "withdrawn" } else { "published" };
     let detail = json!({ "republished": (action == "republished").then_some(true) });
     activity::record(db, document, actor, shown, Some(number), detail).await

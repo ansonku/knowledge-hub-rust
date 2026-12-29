@@ -28,9 +28,9 @@ cp -r data/documents "$files/django/documents"; cp -r data/documents "$files/rus
 docker run -d --name "km-rust-$PAIR-django" --user "$(id -u):$(id -g)" --network km-rust_default -p "127.0.0.1:$DJANGO_PORT:8000" \
   -e POSTGRES_HOST=db -e POSTGRES_DB="km_${PAIR}_django" -e POSTGRES_USER=hub -e POSTGRES_PASSWORD -e DJANGO_SECRET_KEY \
   -e PUBLIC_ORIGIN=http://localhost:18080 -e LOCAL_HTML_PREVIEW="${LOCAL_HTML_PREVIEW:-false}" -e STATE_DIR=/files/state -e DOCUMENT_STORAGE=/files/documents -v "$files/django:/files" \
-  --tmpfs /tmp/hub-mail:mode=1777 km-backend gunicorn hub.wsgi:application --bind 0.0.0.0:8000 --workers 1 >/dev/null
+  ${DJANGO_ARGS[@]+"${DJANGO_ARGS[@]}"} --tmpfs /tmp/hub-mail:mode=1777 km-backend gunicorn hub.wsgi:application --bind 0.0.0.0:8000 --workers 1 >/dev/null
 DATABASE_URL="postgres://hub:${POSTGRES_PASSWORD}@127.0.0.1:15433/km_${PAIR}_rust" LISTEN="127.0.0.1:$RUST_PORT" \
-  DOCUMENT_STORAGE="$files/rust/documents" STATE_DIR="$files/rust/state" MAIL_DIR="$files/rust/mail" "$binary" > "$files/log" 2>&1 & server=$!
+  DOCUMENT_STORAGE="$files/rust/documents" STATE_DIR="$files/rust/state" BACKUP_ROOT="$files/rust/backups" MAIL_DIR="$files/rust/mail" "$binary" > "$files/log" 2>&1 & server=$!
 for port in $RUST_PORT $DJANGO_PORT; do
   for _ in $(seq 60); do curl -sf -o /dev/null -H 'Host: localhost' "http://127.0.0.1:$port/api/health" && break; sleep 0.5; done
 done

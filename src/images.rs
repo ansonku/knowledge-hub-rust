@@ -2,7 +2,7 @@
 //!
 //! 每張圖片屬於一份文件，看得到文件的人才看得到圖片；訪客只看得到已公開版本用到的，以及公開文章的封面。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use axum::{
     extract::{Request, State},
@@ -12,7 +12,7 @@ use axum::{
 use chrono::Duration;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, types::Json};
+use sqlx::{AssertSqlSafe, FromRow, types::Json};
 use uuid::Uuid;
 
 use crate::{
@@ -301,6 +301,15 @@ async fn small(app: &App, id: Uuid, image: &Shown, target: PathBuf, most: u32, p
     send(target, "webp", name()).await
 }
 
+/// 換了卡片的形狀後，裁切過的封面都不再使用。
+pub fn remove_covers(root: &Path) {
+    let list = |folder: PathBuf| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    let is_cover = |path: &PathBuf| {
+        path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.contains(".cover-") && name.ends_with(".webp"))
+    };
+    files::remove(list(root.join("images")).flat_map(|folder| list(folder.join("thumbs"))).filter(is_cover).collect());
+}
+
 // ---- 清理 ----------------------------------------------------------------------------------
 
 /// 上傳才會留下用不到的圖片，所以趁上傳時清理，每小時最多一次。失敗不影響上傳。
@@ -316,8 +325,13 @@ pub async fn collect_occasionally(app: &App) {
     }
 }
 
-/// 沒有版本、封面或錯題使用，而且超過保留時間的圖片。
-async fn collect(app: &App) -> sqlx::Result<()> {
+/// 沒有版本、封面或錯題使用，而且在 `$1` 之前上傳的圖片 `i`。
+pub const UNUSED: &str = " i.uploaded_at < $1 AND NOT EXISTS (SELECT 1 FROM documents_versionimage u WHERE u.image_id = i.id)
+    AND NOT EXISTS (SELECT 1 FROM documents_document d WHERE d.cover_image_id = i.id)
+    AND NOT EXISTS (SELECT 1 FROM mistakes_mistakeitem m WHERE m.image_id = i.id) ";
+
+/// 清掉沒有使用的圖片，回傳數量和大小。
+pub async fn collect(app: &App) -> sqlx::Result<(usize, i64)> {
     let before = chrono::Utc::now() - grace();
     let mut db = app.pool.begin().await?;
     versions::lock_files(&mut db).await?;
@@ -333,15 +347,8 @@ async fn collect(app: &App) -> sqlx::Result<()> {
             .execute(&mut *db)
             .await?;
     }
-    let unused: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
-        "SELECT i.id, i.document_id, i.format FROM documents_documentimage i WHERE i.uploaded_at < $1
-            AND NOT EXISTS (SELECT 1 FROM documents_versionimage u WHERE u.image_id = i.id)
-            AND NOT EXISTS (SELECT 1 FROM documents_document d WHERE d.cover_image_id = i.id)
-            AND NOT EXISTS (SELECT 1 FROM mistakes_mistakeitem m WHERE m.image_id = i.id)",
-    )
-    .bind(before)
-    .fetch_all(&mut *db)
-    .await?;
+    let sql = format!("SELECT i.id, i.document_id, i.format, i.size FROM documents_documentimage i WHERE {UNUSED}");
+    let unused: Vec<(Uuid, Uuid, String, i64)> = sqlx::query_as(AssertSqlSafe(sql)).bind(before).fetch_all(&mut *db).await?;
     let ids: Vec<Uuid> = unused.iter().map(|row| row.0).collect();
     if !ids.is_empty() {
         for sql in [
@@ -358,7 +365,7 @@ async fn collect(app: &App) -> sqlx::Result<()> {
     }
     db.commit().await?;
     let mut paths = Vec::new();
-    for (id, document, format) in &unused {
+    for (id, document, format, _) in &unused {
         paths.push(path_of(app, *document, *id, format));
         let thumbs = thumbs_of(app, *document);
         // 縮圖和裁切過的封面。人臉的小圖由辨識服務自己管理。
@@ -372,7 +379,7 @@ async fn collect(app: &App) -> sqlx::Result<()> {
         files::remove(paths);
         println!("已清掉 {} 張沒有使用的圖片", unused.len());
     }
-    Ok(())
+    Ok((unused.len(), unused.iter().map(|one| one.3).sum()))
 }
 
 /// 新上傳的回 201，已經有的回 200。

@@ -15,7 +15,7 @@ use crate::{
     comments::{self, Author, COMMENT, Comment, Reader, Settings, Touched, Whose},
     django, documents,
     input::{Input, Text},
-    notices,
+    notices::{self, Described},
     site::Site,
     text::is_space,
     users::{User, audit},
@@ -211,6 +211,14 @@ struct Outcome {
     undo: Option<(String, Done)>,
 }
 
+/// 只有還在等審核的才處理時，先挑出來再用 `act`。
+async fn waiting(db: &mut PgConnection, id: Uuid) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar("SELECT id FROM comments_comment WHERE id = $1 AND status = 'pending' AND deleted_at IS NULL")
+        .bind(id)
+        .fetch_all(db)
+        .await
+}
+
 async fn act(db: &mut PgConnection, action: &str, chosen: &Chosen, actor: Uuid) -> Result<Outcome, Error> {
     let now = notices::now();
     let mut action = action;
@@ -402,7 +410,7 @@ pub async fn reply(State(app): State<App>, visit: Visit, Id(id): Id, request: Re
         approved = act(&mut db, action, &Chosen::Comments(vec![id]), user.id).await?.changed > 0;
     }
     let taken = comments::check_member_rate(&app, user.id)?;
-    let added = comments::add(&app, &mut db, document, &text.unwrap_or_default(), Author::Member(user.id), Some(id), notices::now()).await;
+    let added = comments::add(&mut db, document, &text.unwrap_or_default(), Author::Member(user.id), Some(id), notices::now()).await;
     let added = match added {
         Ok(added) => added,
         Err(error) => {
@@ -524,7 +532,7 @@ pub async fn update_settings(State(app): State<App>, visit: Visit, request: Requ
     if let Some(wanted) = notify
         && wanted != notices::enabled(&mut db, notices::COMMENT).await?
     {
-        notices::switch(&mut db, user.id, notices::COMMENT, wanted).await?;
+        notices::switch(&mut db, user.id, &[(notices::COMMENT.into(), wanted)], None).await?;
     }
     db.commit().await?;
     payload(&app, &user).await
@@ -550,6 +558,105 @@ pub async fn document_switch(State(app): State<App>, visit: Visit, Id(id): Id, r
     db.commit().await?;
     let site = Settings::current(&mut *app.pool.acquire().await?).await?.enabled;
     web::ok(json!({ "comments_enabled": value, "comments_site_enabled": site }))
+}
+
+// ---- Telegram 訊息下面的按鈕 -------------------------------------------------------------------
+
+/// 按下按鈕的結果。
+#[derive(Default)]
+pub struct Pressed {
+    /// 按鈕旁顯示的一句話。
+    pub answer: String,
+    /// 訊息的新內容（HTML）；None 就不改。
+    pub edited: Option<String>,
+    pub markup: Option<Value>,
+}
+
+const HANDLED: &str = "這則已經處理過了。";
+
+fn state_of(comment: &Option<Described>) -> &'static str {
+    match comment {
+        Some(comment) if !comment.is_deleted && comment.is_pending => "這則留言還在等待審核。",
+        Some(comment) if !comment.is_deleted => HANDLED,
+        _ => "這則留言已經刪除。",
+    }
+}
+
+/// 同一則訊息，最上面寫處理的結果。`shown` 是 Telegram 上目前的內容，留言已經不在時使用。
+fn outcome(comment: &Option<Described>, line: &str, shown: &str) -> Option<String> {
+    Some(match comment {
+        Some(comment) => comment.message(line).html(),
+        None => format!("<b>{}</b>\n{}", notices::escape(line), notices::escape(shown)).trim().to_string(),
+    })
+}
+
+/// 每次按下都重新確認身分和留言的狀態，因為網站上可能已經處理過了。
+pub async fn press(app: &App, user: &User, data: &str, shown: &str) -> Result<Pressed, Error> {
+    if !user.acts_as_admin(&app.pool).await? {
+        return Ok(Pressed {
+            answer: "管理員需要先開啟雙因素驗證，才能使用管理功能。".into(), ..Pressed::default()
+        });
+    }
+    let (action, value) = data.split_once(':').unwrap_or((data, ""));
+    if action == "undo" {
+        return press_undo(app, user, value, shown).await;
+    }
+    let (Ok(id), true) = (Uuid::parse_str(value), matches!(action, "approve" | "delete")) else { return Ok(Pressed::default()) };
+    let mut db = app.pool.begin().await?;
+    let ids = waiting(&mut db, id).await?;
+    let done = act(&mut db, if action == "approve" { "approve_trust" } else { "delete" }, &Chosen::Comments(ids), user.id).await?;
+    let comment = Described::find(&mut db, id).await?;
+    db.commit().await?;
+    let Some((code, change)) = done.undo else {
+        return Ok(Pressed { answer: HANDLED.into(), edited: outcome(&comment, state_of(&comment), shown), markup: None });
+    };
+    app.limits.comments.undo.put((user.id, code.clone()), change);
+    let answer = match (action, done.visitors) {
+        ("approve", 0) => "已核准，留言已公開。",
+        ("approve", _) => "已核准，這位訪客之後免審核。",
+        _ => "已刪除。",
+    };
+    let button = json!({ "text": "復原（10 分鐘內）", "callback_data": format!("comment:undo:{code}") });
+    Ok(Pressed { answer: answer.into(), edited: outcome(&comment, answer, shown), markup: Some(json!({ "inline_keyboard": [[button]] })) })
+}
+
+async fn press_undo(app: &App, user: &User, code: &str, shown: &str) -> Result<Pressed, Error> {
+    let key = (user.id, code.to_string());
+    let Some(done) = app.limits.comments.undo.take(&key) else {
+        let edited = Some(notices::escape(shown)).filter(|text| !text.is_empty());
+        return Ok(Pressed { answer: "已經不能復原了。".into(), edited, markup: None });
+    };
+    let result = async {
+        let mut db = app.pool.begin().await?;
+        let (changed, _) = take_back(&mut db, &done, user.id).await?;
+        let comment = match done.comments.first() {
+            Some(&id) => Described::find(&mut db, id).await?.map(|comment| (id, comment)),
+            None => None,
+        };
+        db.commit().await?;
+        Ok::<_, sqlx::Error>((changed, comment))
+    }
+    .await;
+    let (changed, found) = match result {
+        Ok(result) => result,
+        Err(error) => {
+            app.limits.comments.undo.put(key, done);
+            return Err(error.into());
+        }
+    };
+    let (id, comment) = found.map_or((Uuid::nil(), None), |(id, comment)| (id, Some(comment)));
+    match comment {
+        Some(comment) if changed > 0 => Ok(Pressed {
+            answer: "已復原。".into(),
+            edited: Some(comment.message(notices::WAITING).html()),
+            markup: notices::buttons(id, comment.is_pending),
+        }),
+        comment => {
+            Ok(Pressed {
+                answer: "之後已經有變動，沒有復原。".into(), edited: outcome(&comment, state_of(&comment), shown), markup: None
+            })
+        }
+    }
 }
 
 #[cfg(test)]
