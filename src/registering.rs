@@ -4,7 +4,7 @@
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
-use sqlx::{AssertSqlSafe, PgConnection, Postgres, QueryBuilder};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use crate::{
@@ -161,34 +161,43 @@ async fn lock_book(db: &mut PgConnection, book: Uuid) -> Result<String, Stop> {
     }
 }
 
+/// 書裡看得到的這個分組，傳回它原本的寫法。
+async fn shown_group(db: &mut PgConnection, book: Uuid, wanted: &str) -> sqlx::Result<Option<String>> {
+    let is_same = |name: &String| name.to_uppercase() == wanted.to_uppercase();
+    Ok(linkbooks::groups_of(db, &[book]).await?.into_iter().map(|(_, _, name)| name).find(is_same))
+}
+
 /// `Ok(None)` 是剛好有人加了同一個網址，要重新看一次。
 async fn add(db: &mut PgConnection, tool: &Tool, given: &Given, at: DateTime<Utc>, when: DateTime<Utc>) -> Result<Option<String>, Stop> {
     let book = choose_book(db, tool, &given.book).await?;
     let book_title = lock_book(db, book).await?;
     linkbooks::purge(db).await?;
     linkbooks::check_room(db, book, 1).await?;
-    // 只用已經有的分組；新的分組由人來決定。
     let wanted = linkbooks::clean(&given.group);
-    let is_same = |name: &str| name.to_uppercase() == wanted.to_uppercase();
-    let group = linkbooks::groups_of(db, &[book]).await?.into_iter().map(|(_, _, name)| name).find(|name| is_same(name));
-    let note = match &group {
-        None if !wanted.is_empty() => format!("（沒有「{wanted}」這個分組，所以放在分組外）"),
-        _ => String::new(),
-    };
+    let is_new = !wanted.is_empty() && shown_group(db, book, &wanted).await?.is_none();
     let new = New {
         url: given.url.clone(),
         title: given.title.clone(),
         purpose: given.purpose.clone().unwrap_or_default(),
-        group: group.unwrap_or_default(),
+        group: wanted.clone(),
         connection: Some((tool.id, when)),
         ..New::default()
     };
-    match linkbooks::insert(db, tool.user_id, book, &new, at).await {
-        Ok(_) => {}
-        Err(Problem::Twice(_)) => return Ok(None),
+    // 連結沒有存成時，為它新增的分組也要消失。
+    let mut attempt = db.begin().await?;
+    match linkbooks::insert(&mut attempt, tool.user_id, book, &new, at).await {
+        Ok(_) => attempt.commit().await?,
+        Err(Problem::Twice(_)) => {
+            attempt.rollback().await?;
+            return Ok(None);
+        }
         Err(problem) => return Err(Error::from(problem).into()),
     }
     linkbooks::touch(db, &[book]).await?;
+    let note = match is_new {
+        true => format!("（新增了「{}」分組）", shown_group(db, book, &wanted).await?.unwrap_or(wanted)),
+        false => String::new(),
+    };
     Ok(Some(format!("已存進「{book_title}」：{}{note}", linkbooks::clean(&given.title))))
 }
 
@@ -213,11 +222,27 @@ async fn update(db: &mut PgConnection, tool: &Tool, mut item: Link, given: &Give
             kept.push(label);
         }
     }
+    // 還沒有分組的放進指定的分組；已經有分組的留在原位。
+    let (wanted, mut place) = (linkbooks::clean(&given.group), String::new());
+    match item.group_name.as_deref() {
+        _ if wanted.is_empty() => {}
+        None => {
+            let book = item.document_id;
+            let is_new = shown_group(db, book, &wanted).await?.is_none();
+            item.group_id = linkbooks::group_named(db, book, &wanted).await?;
+            is_changed = true;
+            let sql = "SELECT name FROM linkbooks_linkgroup WHERE id = $1";
+            let name: String = sqlx::query_scalar(sql).bind(item.group_id).fetch_one(&mut *db).await?;
+            place = if is_new { format!("；新增了「{name}」分組並放進去") } else { format!("；放進「{name}」分組") };
+        }
+        Some(name) if text::fold(name) != text::fold(&wanted) => place = format!("；它已經在「{name}」分組，沒有移動"),
+        Some(_) => {}
+    }
     item.content_updated_at = item.content_updated_at.max(when);
     item.revision += i32::from(is_changed);
     linkbooks::save(db, &item).await?;
     linkbooks::touch(db, &[item.document_id]).await?;
-    let mut said = format!("已更新「{}」，沒有多存一個", item.title);
+    let mut said = format!("已更新「{}」，沒有多存一個{place}", item.title);
     if is_taken_over {
         said += "；之後由這個連線更新";
     }
