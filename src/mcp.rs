@@ -58,7 +58,7 @@ fn tools() -> [(&'static str, &'static str, Value, &'static [&'static str], bool
             json!({
                 "url": text("文件的完整網址"), "title": short("文件的標題", 240), "purpose": short("一句話說明用途", 300),
                 "book": text("要放進哪一本連結本（list_books 的 id 或名稱）；不確定就不要填，會放進預設的那一本"),
-                "group": text("連結本裡已經有的分組名稱；沒有合適的就不要填"),
+                "group": text("分組名稱。先用 list_books 查看，優先用已經有的；沒有合適的才填新名稱，會自動新增。不需要分組就不要填"),
                 "updated_at": text("文件在來源更新的時間（ISO 8601，含時區）；不知道就不要填"),
             }),
             &["url", "title"],

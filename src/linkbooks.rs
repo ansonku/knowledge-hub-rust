@@ -50,7 +50,7 @@ pub struct Link {
     client: Option<String>,
     pub book: String,
     is_trashed: bool,
-    group_name: Option<String>,
+    pub group_name: Option<String>,
     previous_urls: Vec<String>,
     previous_until: Vec<DateTime<Utc>>,
 }
@@ -233,7 +233,7 @@ pub async fn touch(db: &mut PgConnection, books: &[Uuid]) -> sqlx::Result<()> {
 }
 
 /// 書裡叫這個名稱的分組，沒有就加在最後；沒有名稱就是沒有分組。
-async fn group_named(db: &mut PgConnection, book: Uuid, name: &str) -> sqlx::Result<Option<Uuid>> {
+pub async fn group_named(db: &mut PgConnection, book: Uuid, name: &str) -> sqlx::Result<Option<Uuid>> {
     let name = clean(name);
     if name.is_empty() {
         return Ok(None);

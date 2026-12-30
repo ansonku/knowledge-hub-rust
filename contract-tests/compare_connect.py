@@ -329,6 +329,18 @@ def using(side):
     side.do("POST", f"{L}{side.book}/items/", {"url": "https://g.com", "title": "有分組", "group": "Work 工作"})
     register("https://h.com", "放進分組", group=" work 工作 ", book=side.book.upper())
     register("https://h2.com", "放進分組", group="WORK 工作", book=" 規格連結 ")
+    # 新的分組自動新增；還沒有分組的再登記一次會放進去，已經有的不移動。
+    register("https://n.com", "新分組", group=" 新的  Group ")
+    register("https://n2.com", "新分組", group="新的 GROUP")
+    register("https://n3.com", " ", group="留下的")
+    register("https://n4.com", "後來才分組")
+    for group in ("", "第二組", "第三組", "第二組", "x" * 41):
+        register("https://n4.com", "後來才分組", group=group)
+    register("https://n5.com", "後來才分組")
+    register("https://n5.com", "改了標題", group="NEW 新的")
+    register("https://n6.com", "後來才分組")
+    register("https://n6.com", "後來才分組", group="work 工作")
+    side.do("GET", f"{L}{side.book}/")
     register("https://g.com", "接手", purpose="它寫的")
     register("https://g.com", "再一次", purpose="它又寫")
     side.do("POST", f"{L}{side.second}/items/", {"url": "https://unticked.com", "title": "Secret"})
