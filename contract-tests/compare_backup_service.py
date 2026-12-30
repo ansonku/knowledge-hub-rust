@@ -166,6 +166,7 @@ def commands(side):
     side.cli("create")
     name = side.held()[-1]
     side.steps.append(("指紋", json.loads((side.root / name / "manifest.json").read_text())["fingerprint"][:16] + " 相同"))
+    time.sleep(1.2)  # 名稱只記到秒，同一秒的兩份分不出先後
     side.cli("create", "--source", "pre_restore", "--protect", name)
     side.disk("建立後")
     for arguments in (["list"], ["info", name], ["check", name]):
