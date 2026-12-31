@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     addresses,
-    connections::tool_name,
+    connections::BOOKS,
     notices::now,
     text,
     web::{self, Error},
@@ -72,7 +72,7 @@ impl Link {
             "url": self.url, "status": self.status, "starred": self.starred, "created_at": web::time(self.created_at),
             "updated_at": web::time(self.content_updated_at), "revision": self.revision,
             "connection": self.connection_id.map(|id| {
-                json!({ "id": id, "name": self.connection_name, "tool": tool_name(self.client.as_deref().unwrap_or("")) })
+                json!({ "id": id, "name": self.connection_name, "tool": BOOKS.tool_name(self.client.as_deref().unwrap_or("")) })
             }),
             "previous": previous.map(|(url, until)| json!({ "url": url, "used_until": web::time(*until) })).collect::<Vec<_>>(),
         })

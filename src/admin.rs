@@ -55,7 +55,7 @@ const PAGE_SIZE: i64 = 50;
 const CATEGORIES: [&str; 6] = ["account", "signin", "document", "publish", "trash", "deletion"];
 const SIGNIN: &str = "('login', 'logout')";
 /// 帳號紀錄只送出這些細節，其他的都不顯示。
-const SHOWN: [&str; 14] = [
+const SHOWN: [&str; 16] = [
     "reason",
     "role",
     "old_role",
@@ -70,6 +70,8 @@ const SHOWN: [&str; 14] = [
     "mistakes",
     "linkbooks",
     "link_connection",
+    "clipper",
+    "clip_connection",
 ];
 
 fn category_of(source: &str, action: &str) -> &'static str {

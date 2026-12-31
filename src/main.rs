@@ -11,6 +11,7 @@ mod backup_store;
 mod backup_worker;
 mod backups;
 mod chat;
+mod clipper;
 mod collections;
 mod commands;
 mod comment_review;
@@ -157,6 +158,7 @@ pub fn routes(app: App) -> Router {
         .route("/accounts/password/set/", any(accounts::unavailable))
         .method_not_allowed_fallback(web::method_not_allowed)
         .route("/identity/o/authorize", any(oauth::authorize))
+        .route("/identity/clip/authorize", any(oauth::authorize_clip))
         .layer(middleware::from_fn_with_state(app.clone(), visit::page));
     let accounts = accounts.route("/api/connect/mcp", any(mcp::endpoint));
     let connect = Router::new()
@@ -164,6 +166,17 @@ pub fn routes(app: App) -> Router {
         .route("/identity/o/api/revoke", any(oauth::revoke))
         .route("/.well-known/oauth-protected-resource/api/connect/mcp", any(oauth::protected_resource))
         .route("/.well-known/oauth-authorization-server", any(oauth::server_metadata));
+    // 擴充功能用自己的權杖，不看瀏覽器的登入，所以也沒有 CSRF 要檢查。
+    let extension = Router::new()
+        .route("/api/clipper/options/", get(clipper::options))
+        .route("/api/clipper/check/", post(clipper::check))
+        .route("/api/clipper/drafts/", post(clipper::new_draft))
+        .route("/api/clipper/drafts/{id}/", delete(clipper::cancel))
+        .route("/api/clipper/drafts/{id}/images/", post(clipper::add_image))
+        .route("/api/clipper/drafts/{id}/finish/", post(clipper::finish))
+        .method_not_allowed_fallback(web::method_not_allowed)
+        .layer(middleware::from_fn_with_state(app.clone(), clipper::gate))
+        .layer(DefaultBodyLimit::disable());
     let api = |need, csrf_cookie, router: Router<App>| {
         let gate = Gate { app: app.clone(), need, csrf_cookie };
         router.method_not_allowed_fallback(web::method_not_allowed).layer(middleware::from_fn_with_state(gate, visit::api))
@@ -260,6 +273,7 @@ pub fn routes(app: App) -> Router {
         .route("/api/documents/{id}/public-views/", get(publishing::document_views))
         .route("/api/trash/{id}/delete/", post(trash::delete))
         .route("/api/admin/mistakes/", get(mistakes::settings).put(mistakes::settings))
+        .route("/api/admin/clipper/", get(clipper::settings).put(clipper::settings))
         .route("/api/admin/linkbooks/", get(linkbook_api::settings).put(linkbook_api::settings))
         .route("/api/site/notice/", put(site::notice))
         .route("/api/site/gallery/", put(site::gallery))
@@ -299,6 +313,9 @@ pub fn routes(app: App) -> Router {
         .route("/api/linkbooks/connections/", get(connections::list))
         .route("/api/linkbooks/connections/{id}/", patch(connections::update).delete(connections::remove))
         .route("/api/linkbooks/connections/{id}/stop/", post(connections::stop))
+        .route("/api/clipper/connections/", get(clipper::connection_list))
+        .route("/api/clipper/connections/{id}/", delete(clipper::remove_connection))
+        .route("/api/clipper/connections/{id}/stop/", post(clipper::stop_connection))
         .route("/api/linkbooks/items/change/", post(linkbook_api::change_many))
         .route("/api/linkbooks/items/remove/", post(linkbook_api::remove_many))
         .route("/api/linkbooks/items/restore/", post(linkbook_api::restore_many))
@@ -336,6 +353,7 @@ pub fn routes(app: App) -> Router {
         .merge(pages)
         .merge(accounts)
         .merge(library)
+        .merge(extension)
         .layer(middleware::from_fn(web::never_cache))
         .merge(links)
         .merge(connect)

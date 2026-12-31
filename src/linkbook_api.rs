@@ -26,7 +26,7 @@ use crate::{
 const SEARCH_LIMIT: i64 = 20;
 const SWITCH: Switch = Switch { table: "linkbooks_linksettings", action: "linkbook_settings_updated", name: "linkbooks" };
 
-async fn is_enabled(app: &App) -> sqlx::Result<bool> {
+pub async fn is_enabled(app: &App) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM linkbooks_linksettings WHERE id = 1 AND enabled)").fetch_one(&app.pool).await
 }
 

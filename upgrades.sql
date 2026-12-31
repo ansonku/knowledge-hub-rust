@@ -46,6 +46,40 @@ ALTER TABLE "documents_sitesettings" ALTER COLUMN "home_eyebrow_hidden" DROP DEF
 -- 遷移 documents.0032_comments_enabled
 ALTER TABLE "documents_document" ADD COLUMN "comments_enabled" boolean DEFAULT true NOT NULL;
 ALTER TABLE "documents_document" ALTER COLUMN "comments_enabled" DROP DEFAULT;
+-- 遷移 documents.0033_mistake_notebooks
+
+-- 遷移 documents.0034_link_books
+
+-- 遷移 clipper.0001_initial
+CREATE TABLE "clipper_clipconnection" ("id" uuid NOT NULL PRIMARY KEY, "client" varchar(100) NOT NULL, "name" varchar(40) NOT NULL, "grant_id" varchar(64) NOT NULL, "expires_at" timestamp with time zone NOT NULL, "last_used_at" timestamp with time zone NULL, "created_at" timestamp with time zone NOT NULL, "user_id" uuid NOT NULL);
+CREATE TABLE "clipper_clipdraft" ("id" uuid NOT NULL PRIMARY KEY, "created_at" timestamp with time zone NOT NULL, "connection_id" uuid NOT NULL, "document_id" uuid NULL);
+CREATE TABLE "clipper_clipdraftimage" ("id" uuid NOT NULL PRIMARY KEY, "sha256" varchar(64) NOT NULL, "format" varchar(8) NOT NULL, "width" integer NOT NULL CHECK ("width" >= 0), "height" integer NOT NULL CHECK ("height" >= 0), "size" bigint NOT NULL CHECK ("size" >= 0), "draft_id" uuid NOT NULL);
+CREATE TABLE "clipper_clippedarticle" ("document_id" uuid NOT NULL PRIMARY KEY, "url" varchar(2000) NOT NULL, "url_key" varchar(64) NOT NULL, "author" varchar(100) NOT NULL, "published_on" date NULL, "clipped_at" timestamp with time zone NOT NULL, "connection_id" uuid NULL);
+CREATE TABLE "clipper_clipsettings" ("id" smallint NOT NULL PRIMARY KEY CHECK ("id" >= 0), "enabled" boolean NOT NULL, "updated_at" timestamp with time zone NULL, "updated_by_id" uuid NULL);
+CREATE UNIQUE INDEX "clip_connection_name" ON "clipper_clipconnection" ("user_id", "client", (LOWER("name")));
+CREATE UNIQUE INDEX "clip_connection_grant" ON "clipper_clipconnection" ("grant_id") WHERE NOT ("grant_id" = '');
+ALTER TABLE "clipper_clipconnection" ADD CONSTRAINT "clipper_clipconnection_user_id_6006b08a_fk_users_user_id" FOREIGN KEY ("user_id") REFERENCES "users_user" ("id") DEFERRABLE INITIALLY DEFERRED;
+CREATE INDEX "clipper_clipconnection_user_id_6006b08a" ON "clipper_clipconnection" ("user_id");
+ALTER TABLE "clipper_clipdraft" ADD CONSTRAINT "clipper_clipdraft_connection_id_75dd85c6_fk_clipper_c" FOREIGN KEY ("connection_id") REFERENCES "clipper_clipconnection" ("id") DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE "clipper_clipdraft" ADD CONSTRAINT "clipper_clipdraft_document_id_5af7fb73_fk_documents_document_id" FOREIGN KEY ("document_id") REFERENCES "documents_document" ("id") DEFERRABLE INITIALLY DEFERRED;
+CREATE INDEX "clipper_clipdraft_created_at_bb620ef4" ON "clipper_clipdraft" ("created_at");
+CREATE INDEX "clipper_clipdraft_connection_id_75dd85c6" ON "clipper_clipdraft" ("connection_id");
+CREATE INDEX "clipper_clipdraft_document_id_5af7fb73" ON "clipper_clipdraft" ("document_id");
+ALTER TABLE "clipper_clipdraftimage" ADD CONSTRAINT "clipper_clipdraftima_draft_id_5fb7424c_fk_clipper_c" FOREIGN KEY ("draft_id") REFERENCES "clipper_clipdraft" ("id") DEFERRABLE INITIALLY DEFERRED;
+CREATE INDEX "clipper_clipdraftimage_draft_id_5fb7424c" ON "clipper_clipdraftimage" ("draft_id");
+ALTER TABLE "clipper_clippedarticle" ADD CONSTRAINT "clipper_clippedartic_document_id_10e032cf_fk_documents" FOREIGN KEY ("document_id") REFERENCES "documents_document" ("id") DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE "clipper_clippedarticle" ADD CONSTRAINT "clipper_clippedartic_connection_id_cdb94fec_fk_clipper_c" FOREIGN KEY ("connection_id") REFERENCES "clipper_clipconnection" ("id") DEFERRABLE INITIALLY DEFERRED;
+CREATE INDEX "clipper_clippedarticle_url_key_a411cbe8" ON "clipper_clippedarticle" ("url_key");
+CREATE INDEX "clipper_clippedarticle_url_key_a411cbe8_like" ON "clipper_clippedarticle" ("url_key" varchar_pattern_ops);
+CREATE INDEX "clipper_clippedarticle_connection_id_cdb94fec" ON "clipper_clippedarticle" ("connection_id");
+ALTER TABLE "clipper_clipsettings" ADD CONSTRAINT "clipper_clipsettings_updated_by_id_3b96de91_fk_users_user_id" FOREIGN KEY ("updated_by_id") REFERENCES "users_user" ("id") DEFERRABLE INITIALLY DEFERRED;
+CREATE INDEX "clipper_clipsettings_updated_by_id_3b96de91" ON "clipper_clipsettings" ("updated_by_id");
+-- 遷移 clipper.0002_chrome
+INSERT INTO allauth_idp_oidc_client (id, name, secret, scopes, type, grant_types, redirect_uris, cors_origins, response_types, skip_consent, created_at, default_scopes, allow_uri_wildcards)
+  VALUES ('chrome-clipper', 'Chrome', '!' || left(translate(encode(sha256(gen_random_uuid()::text::bytea), 'base64'), '+/=', 'abc'), 40), 'clip', 'public',
+          E'authorization_code\nrefresh_token', 'https://mbnlgpdmielkeelgephcgpcipgjkhaeb.chromiumapp.org/', '', 'code', false, now(), 'clip', false)
+  ON CONFLICT (id) DO UPDATE SET name = excluded.name, type = excluded.type, secret = excluded.secret, scopes = excluded.scopes, default_scopes = excluded.default_scopes,
+    grant_types = excluded.grant_types, response_types = excluded.response_types, redirect_uris = excluded.redirect_uris;
 -- 遷移 comments.0001_initial
 CREATE TABLE "comments_visitor" ("id" bigint NOT NULL PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY, "token_hash" varchar(64) NOT NULL UNIQUE, "name" varchar(20) NOT NULL, "trusted_at" timestamp with time zone NULL, "blocked_at" timestamp with time zone NULL, "created_at" timestamp with time zone NOT NULL, "last_seen_at" timestamp with time zone NOT NULL);
 CREATE TABLE "comments_commentsettings" ("id" smallint NOT NULL PRIMARY KEY CHECK ("id" >= 0), "enabled" boolean NOT NULL, "review" varchar(8) NOT NULL, "admin_name" varchar(8) NOT NULL, "blocked_words" text NOT NULL, "per_10_minutes" smallint NOT NULL CHECK ("per_10_minutes" >= 0), "per_day" smallint NOT NULL CHECK ("per_day" >= 0), "pending_limit" smallint NOT NULL CHECK ("pending_limit" >= 0), "updated_at" timestamp with time zone NULL, "updated_by_id" uuid NULL);
@@ -72,10 +106,6 @@ CREATE INDEX "comments_co_status_08b9ef_idx" ON "comments_comment" ("status", "c
 CREATE INDEX "comments_co_deleted_7c1088_idx" ON "comments_comment" ("deleted_at");
 -- 遷移 comments.0002_blocked_count
 CREATE TABLE "comments_blockedcount" ("id" bigint NOT NULL PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY, "hour" timestamp with time zone NOT NULL, "reason" varchar(16) NOT NULL, "count" integer NOT NULL CHECK ("count" >= 0), CONSTRAINT "comment_blocked_hour_reason" UNIQUE ("hour", "reason"));
--- 遷移 documents.0033_mistake_notebooks
-
--- 遷移 documents.0034_link_books
-
 -- 遷移 faces.0001_initial
 CREATE TABLE "faces_facechange" ("id" bigint NOT NULL PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY, "kind" varchar(8) NOT NULL, "face_id" bigint NULL, "person_id" bigint NULL, "created_at" timestamp with time zone NOT NULL);
 CREATE TABLE "faces_faceservicestate" ("id" smallint NOT NULL PRIMARY KEY CHECK ("id" >= 0), "seen_at" timestamp with time zone NULL, "ai_state" varchar(16) NOT NULL, "ai_detail" text NOT NULL, "ai_memory_bytes" bigint NULL, "ai_loaded" boolean NOT NULL);

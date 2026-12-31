@@ -14,7 +14,7 @@ use sqlx::PgConnection;
 
 use crate::{
     App,
-    connections::Tool,
+    connections::{BOOKS, Tool},
     input::{BAD_TIME, Fields, Text, time_of},
     linkbooks::STATUSES,
     oauth,
@@ -210,7 +210,7 @@ pub async fn endpoint(State(app): State<App>, request: Request) -> Answer {
     let Some(tool) = oauth::tool_of(&app, request.headers(), &mut db).await? else {
         let place = oauth::absolute(&app, request.headers(), "/.well-known/oauth-protected-resource/api/connect/mcp");
         let mut response = web::reply(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
-        if let Ok(value) = HeaderValue::from_str(&format!("Bearer resource_metadata=\"{place}\", scope=\"{}\"", oauth::SCOPE)) {
+        if let Ok(value) = HeaderValue::from_str(&format!("Bearer resource_metadata=\"{place}\", scope=\"{}\"", BOOKS.scope)) {
             response.headers_mut().insert(header::WWW_AUTHENTICATE, value);
         }
         return Ok(response);
@@ -229,7 +229,7 @@ pub async fn endpoint(State(app): State<App>, request: Request) -> Answer {
     let (Some(method), Some(params)) = (method, params.as_object()) else {
         return Ok(failure(StatusCode::BAD_REQUEST, -32600, "Invalid Request", &Value::Null));
     };
-    tool.note_use(&mut db).await?;
+    tool.note_use(&BOOKS, &mut db).await?;
     drop(db);
     let Some(id) = message.get("id") else { return Ok(web::empty(StatusCode::ACCEPTED)) }; // 通知不必回答
     let result = match method {

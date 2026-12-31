@@ -117,6 +117,7 @@ pub struct Limits {
     pub used_codes: Once<(uuid::Uuid, String)>,
     pub comments: Comments,
     pub connect: Connect,
+    pub clips: Clips,
     /// 維護作業一次只能有一個。
     pub maintenance: tokio::sync::Mutex<()>,
 }
@@ -129,6 +130,13 @@ pub struct Connect {
     /// 每個連線每小時寫幾次、讀幾次。
     pub writes: ClockLimiter,
     pub reads: ClockLimiter,
+}
+
+/// 網頁剪藏用的部分：每個連線每小時幾次。
+pub struct Clips {
+    pub reads: ClockLimiter,
+    pub images: ClockLimiter,
+    pub saves: ClockLimiter,
 }
 
 /// 留言用的部分。
@@ -213,6 +221,11 @@ impl Limits {
                 token: ClockLimiter::new(60, minute),
                 writes: ClockLimiter::new(120, minute * 60),
                 reads: ClockLimiter::new(600, minute * 60),
+            },
+            clips: Clips {
+                reads: ClockLimiter::new(600, minute * 60),
+                images: ClockLimiter::new(2000, minute * 60),
+                saves: ClockLimiter::new(120, minute * 60),
             },
             comments: Comments {
                 tries: Limiter::new(30, minute * 10),

@@ -540,6 +540,18 @@ impl<'a> Fields<'a> {
         found.map_err(|problem| self.fail(name, &[problem])).ok()
     }
 
+    /// 日期；可以不填，也可以是 null。
+    pub fn date(&mut self, name: &str) -> Option<NaiveDate> {
+        if self.is_null(name, false) {
+            return None;
+        }
+        let found = self.given(name, false)?.as_str().and_then(date_of);
+        if found.is_none() {
+            self.fail(name, &["Date has wrong format. Use one of these formats instead: YYYY-MM-DD."]);
+        }
+        found
+    }
+
     /// 裡面的一組欄位。
     pub fn group(&mut self, name: &str, required: bool) -> Option<&'a Map<String, Value>> {
         let value = self.given(name, required)?;
@@ -731,6 +743,20 @@ pub fn time_of(value: &str, zone: Tz) -> Result<DateTime<Utc>, &'static str> {
     let at = read_time(value, zone).ok_or(BAD_TIME)?;
     let is_known = |year: i32| (1..=9999).contains(&year);
     if is_known(at.year()) && is_known(at.with_timezone(&zone).year()) { Ok(at) } else { Err("Datetime value out of range.") }
+}
+
+/// Django 收得下的日期：2026-1-2、20260102，以及用週數寫的。
+fn date_of(value: &str) -> Option<NaiveDate> {
+    static SHAPE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^(?:(\d{4})-(\d{1,2})-(\d{1,2})|\d{8}|\d{4}-W\d\d(?:-\d)?|\d{4}W\d\d\d?)$").expect("固定的規則")
+    });
+    let found = SHAPE.captures(value)?;
+    let number = |at: usize| found.get(at).and_then(|part| part.as_str().parse::<u32>().ok());
+    let date = match (number(1), number(2), number(3)) {
+        (Some(year), Some(month), Some(day)) => NaiveDate::from_ymd_opt(year as i32, month, day)?,
+        _ => read_time(value, Tz::UTC)?.date_naive(),
+    };
+    (1..=9999).contains(&date.year()).then_some(date)
 }
 
 /// Django 收得下的日期時間；沒有時區時用網站的時區。
@@ -991,6 +1017,23 @@ mod tests {
             assert_eq!(read(text).as_deref(), Some(expected), "{text}");
         }
         for text in ["x", "", "2026-13-01T00:00", "2026-12-29T24:00:00", "2026-12-29T10:11:12+99:00"] {
+            assert_eq!(read(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn dates_like_django() {
+        let read = |text: &str| date_of(text).map(|date| date.to_string());
+        for (text, expected) in [
+            ("2026-01-02", "2026-01-02"),
+            ("2026-1-2", "2026-01-02"),
+            ("20260102", "2026-01-02"),
+            ("2026-W01-1", "2025-12-29"),
+            ("2026W011", "2025-12-29"),
+        ] {
+            assert_eq!(read(text).as_deref(), Some(expected), "{text}");
+        }
+        for text in ["", "x", "2026-02-30", "2026-01-02 ", "2026-01-02T03:04:05", "0000-01-01", "2026-01"] {
             assert_eq!(read(text), None, "{text}");
         }
     }

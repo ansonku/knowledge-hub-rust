@@ -21,7 +21,7 @@ picture() {
   done | sql -d "$1" | LC_ALL=C sort
 }
 back() {  # 退回舊的結構
-  manage "$1" "for step in 'linkbooks zero' 'mistakes zero' 'messaging zero' 'faces zero' 'comments zero' 'documents $2' 'backups $3'; do python manage.py migrate -v 0 \$step; done"
+  manage "$1" "for step in 'clipper zero' 'linkbooks zero' 'mistakes zero' 'messaging zero' 'faces zero' 'comments zero' 'documents $2' 'backups $3'; do python manage.py migrate -v 0 \$step; done"
 }
 one() {  # 名稱、documents 退到哪裡、backups 退到哪裡、退回之後執行的 SQL
   local name="$1" old="km_upgrade_$1"
@@ -30,8 +30,8 @@ one() {  # 名稱、documents 退到哪裡、backups 退到哪裡、退回之後
     sql -d "$old" < "$files/data.sql" >/dev/null
     back "$old" "$2" "$3"
     # 更新之後 Django 不會移除類型和權限，所以退回時一起清掉。
-    sql -d "$old" -c "DELETE FROM auth_permission WHERE content_type_id IN (SELECT id FROM django_content_type WHERE app_label IN ('linkbooks', 'mistakes', 'messaging', 'faces', 'comments'));
-      DELETE FROM django_content_type WHERE app_label IN ('linkbooks', 'mistakes', 'messaging', 'faces', 'comments'); $4"
+    sql -d "$old" -c "DELETE FROM auth_permission WHERE content_type_id IN (SELECT id FROM django_content_type WHERE app_label IN ('clipper', 'linkbooks', 'mistakes', 'messaging', 'faces', 'comments'));
+      DELETE FROM django_content_type WHERE app_label IN ('clipper', 'linkbooks', 'mistakes', 'messaging', 'faces', 'comments'); $4"
   fi
   sql -d postgres -c "CREATE DATABASE ${old}_rust TEMPLATE $old"
   manage "$old" "python manage.py migrate --noinput -v 0; python manage.py createcachetable -v 0"

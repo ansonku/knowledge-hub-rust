@@ -310,7 +310,7 @@ fn files_under(folder: &Path) -> Vec<PathBuf> {
 // ---- 有沒有變動 ------------------------------------------------------------------------------
 
 /// 沒有人改網站也會變的資料表。新的資料表在列入之前都算變動：多做一次備份沒有壞處。
-const IGNORED_TABLES: [&str; 19] = [
+const IGNORED_TABLES: [&str; 21] = [
     "django_session",
     "hub_security_cache",
     "allauth_idp_oidc_token",
@@ -330,6 +330,9 @@ const IGNORED_TABLES: [&str; 19] = [
     "faces_faceservicestate",
     "faces_facejob",
     "comments_blockedcount",
+    // 還沒收藏完的文章，一天後就會清掉。
+    "clipper_clipdraft",
+    "clipper_clipdraftimage",
 ];
 
 fn ignored_columns(table: &str) -> &'static [&'static str] {
@@ -337,7 +340,7 @@ fn ignored_columns(table: &str) -> &'static [&'static str] {
         "users_user" => &["last_login"],
         "mfa_authenticator" => &["last_used_at"],
         "comments_visitor" => &["last_seen_at"],
-        "linkbooks_linkconnection" => &["last_used_at"],
+        "linkbooks_linkconnection" | "clipper_clipconnection" => &["last_used_at"],
         "messaging_telegramlink" => &["awaiting", "awaiting_until", "uploads_day", "uploads_count"],
         _ => &[],
     }

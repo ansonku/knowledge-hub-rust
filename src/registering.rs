@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     addresses,
-    connections::Tool,
+    connections::{BOOKS, Tool},
     linkbooks::{self, ACTIVE, BOOK, Change, LINK, Link, New, Problem, REMOVED},
     notices::now,
     publication::like,
@@ -42,7 +42,7 @@ type Said = Result<String, Stop>;
 
 /// 鎖住連線，並確認還是同一次登入。
 async fn hold(db: &mut PgConnection, tool: &Tool) -> Result<Tool, Stop> {
-    match Tool::lock(db, tool.user_id, tool.id).await {
+    match Tool::lock(&BOOKS, db, tool.user_id, tool.id).await {
         Ok(row) if row.grant_id == tool.grant_id => Ok(row),
         Ok(_) | Err(Error::NoPage) => refuse("這個連線已經停用。"),
         Err(error) => Err(error.into()),

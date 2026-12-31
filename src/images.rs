@@ -16,7 +16,7 @@ use sqlx::{AssertSqlSafe, FromRow, types::Json};
 use uuid::Uuid;
 
 use crate::{
-    App, covers, django,
+    App, clipper, covers, django,
     documents::{self, VISIBLE},
     files,
     input::Input,
@@ -79,27 +79,30 @@ pub async fn upload(State(app): State<App>, visit: Visit, Id(document): Id, requ
     uploaded(stored.payload(), is_new)
 }
 
-/// 重新編碼後存進文件；同一張已經有了就沿用，第二個值是 false。
-pub async fn add(app: &App, user: &User, document: Uuid, upload: files::Upload) -> Result<(Stored, bool), Error> {
-    documents::require(&app.pool, VISIBLE, document).await?;
-    let site = Site::current(&app.pool).await?;
-    quota::check_space(app, &site, upload.size as i64).await?;
+/// 檢查空間和大小，再重新編碼。第二個值是新內容的雜湊值。
+pub async fn receive(app: &App, site: &Site, upload: files::Upload) -> Result<(pictures::Picture, String), Error> {
+    quota::check_space(app, site, upload.size as i64).await?;
     if upload.size > site.image_mb() as u64 * 1024 * 1024 {
         return refuse(&format!("圖片超過上限 {} MB。", site.image_mb()));
     }
     if upload.size == 0 {
         return refuse("檔案不得為空。");
     }
-    let turn = app.pictures.acquire().await;
-    let (picture, sha256) = files::work(move || {
+    let _turn = app.pictures.acquire().await;
+    files::work(move || {
         let data = std::fs::read(upload.file.path())?;
         let picture = pictures::reencode(&data).or_else(|problem| refuse(problem.text()))?;
         let sha256 = django::hex(&Sha256::digest(&picture.bytes));
         Ok((picture, sha256))
     })
-    .await?;
-    drop(turn);
+    .await
+}
 
+/// 重新編碼後存進文件；同一張已經有了就沿用，第二個值是 false。
+pub async fn add(app: &App, user: &User, document: Uuid, upload: files::Upload) -> Result<(Stored, bool), Error> {
+    documents::require(&app.pool, VISIBLE, document).await?;
+    let site = Site::current(&app.pool).await?;
+    let (picture, sha256) = receive(app, &site, upload).await?;
     let mut db = app.pool.begin().await?;
     // 清理時會鎖住全部檔案，所以不會刪掉正要重複使用的圖片。
     versions::share_files(&mut db).await?;
@@ -361,6 +364,7 @@ pub async fn collect(app: &App) -> sqlx::Result<(usize, i64)> {
             .execute(&mut *db)
             .await?;
     }
+    let drafts = clipper::purge(&mut db).await?;
     let sql = format!("SELECT i.id, i.document_id, i.format, i.size FROM documents_documentimage i WHERE {UNUSED}");
     let unused: Vec<(Uuid, Uuid, String, i64)> = sqlx::query_as(AssertSqlSafe(sql)).bind(before).fetch_all(&mut *db).await?;
     let ids: Vec<Uuid> = unused.iter().map(|row| row.0).collect();
@@ -378,6 +382,7 @@ pub async fn collect(app: &App) -> sqlx::Result<(usize, i64)> {
         }
     }
     db.commit().await?;
+    clipper::forget_files(app, &drafts);
     let mut paths = Vec::new();
     for (id, document, format, _) in &unused {
         paths.push(path_of(app, *document, *id, format));
