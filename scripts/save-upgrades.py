@@ -8,7 +8,7 @@ from django.db.migrations.loader import MigrationLoader
 
 # 第一版備份功能（2026-12-01）就有的遷移。
 FIRST = {"documents": 26, "users": 3, "backups": 1}
-OURS = {"backups", "comments", "documents", "faces", "linkbooks", "messaging", "mistakes", "users"}
+OURS = {"backups", "clipper", "comments", "documents", "faces", "linkbooks", "messaging", "mistakes", "users"}
 PYTHON = "-- THIS OPERATION CANNOT BE WRITTEN AS SQL"
 
 

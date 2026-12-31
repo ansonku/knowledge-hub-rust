@@ -21,7 +21,7 @@ if [ "$part" = older ]; then
   sql -d postgres -c "DROP DATABASE IF EXISTS $old WITH (FORCE)" -c "CREATE DATABASE $old" 2>/dev/null
   sql -d "$old" < "$files/data.sql" >/dev/null
   docker run --rm --network km-rust_default -e POSTGRES_HOST=db -e POSTGRES_DB=$old -e POSTGRES_USER=hub -e POSTGRES_PASSWORD -e DJANGO_SECRET_KEY km-backend \
-    sh -ec 'for step in "linkbooks zero" "mistakes zero" "messaging zero" "faces zero" "comments zero" "documents 0026" "backups 0001"; do python manage.py migrate -v 0 $step; done'
+    sh -ec 'for step in "clipper zero" "linkbooks zero" "mistakes zero" "messaging zero" "faces zero" "comments zero" "documents 0026" "backups 0001"; do python manage.py migrate -v 0 $step; done'
   docker compose exec -T db pg_dump -U hub -d $old --no-owner | gzip > "$files/old.sql.gz"
   sql -d $old -Atc "SELECT app || '.' || name FROM django_migrations ORDER BY 1" > "$files/old.migrations"
 fi

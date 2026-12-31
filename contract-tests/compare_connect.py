@@ -24,6 +24,9 @@ SEEN = ["Cache-Control", "Pragma", "WWW-Authenticate", "X-Frame-Options", "Retry
 
 
 class Connect(Media):
+    # 哪一個同意頁、哪一個工具；網頁剪藏（compare_clipper.py）換成自己的。
+    at, client, back, scope, target = AUTHORIZE, "claude-code", BACK, "connect", HOST + MCP
+
     def __init__(self, base):
         super().__init__(base)
         self.who, self.count = "rt-admin", 0
@@ -46,7 +49,7 @@ class Connect(Media):
         if "/connections/" in name and answer.raw[:1] == b"{":
             body = json.loads(answer.raw)
             for row in body.get("connections", []):
-                row["books"].sort(key=lambda book: book["title"])
+                row.get("books", []).sort(key=lambda book: book["title"])
             answer.text = json.dumps(body, ensure_ascii=False)
             answer.raw = answer.text.encode()
         return super().note(name, answer)
@@ -77,19 +80,19 @@ class Connect(Media):
 
     # ---- 登入
     def asked(self, extra="", **changes):
-        values = {"response_type": "code", "client_id": "claude-code", "redirect_uri": BACK, "scope": "connect", "state": "s1",
-                  "code_challenge": CHALLENGE, "code_challenge_method": "S256", "resource": HOST + MCP, **changes}
-        return f"{AUTHORIZE}?{urllib.parse.urlencode({key: value for key, value in values.items() if value is not None})}{extra}"
+        values = {"response_type": "code", "client_id": self.client, "redirect_uri": self.back, "scope": self.scope, "state": "s1",
+                  "code_challenge": CHALLENGE, "code_challenge_method": "S256", "resource": self.target, **changes}
+        return f"{self.at}?{urllib.parse.urlencode({key: value for key, value in values.items() if value is not None})}{extra}"
 
     def page(self, extra="", method="GET", **changes):
         path = self.asked(extra, **changes)
         return self.show(f"{method} {path}", self.people[self.who].ask(method, path))
 
-    def send(self, fields, path=AUTHORIZE, csrf=True):
+    def send(self, fields, path=None, csrf=True):
         browser = self.people[self.who]
         browser.address = self.spread()
         token = [("csrfmiddlewaretoken", browser.cookies.get("csrftoken", ""))] if csrf else []
-        return self.show(f"送出 {fields}", browser.ask("POST", path, urllib.parse.urlencode(token + [*fields.items()], doseq=True), FORM))
+        return self.show(f"送出 {fields}", browser.ask("POST", path or self.at, urllib.parse.urlencode(token + [*fields.items()], doseq=True), FORM))
 
     def consent(self, ask=None, **fields):
         page = self.page(**(ask or {}))
@@ -102,15 +105,15 @@ class Connect(Media):
         return self.show(f"{method} {path} {fields}", Browser(self.base, self.spread()).ask(method, path, urllib.parse.urlencode(fields, doseq=True), FORM))
 
     def exchange(self, code, path=TOKEN, **changes):
-        fields = {"grant_type": "authorization_code", "client_id": "claude-code", "code": code, "redirect_uri": BACK, "code_verifier": VERIFIER,
-                  "resource": HOST + MCP, **changes}
+        fields = {"grant_type": "authorization_code", "client_id": self.client, "code": code, "redirect_uri": self.back, "code_verifier": VERIFIER,
+                  "resource": self.target, **changes}
         # 授權碼不能出現在步驟名稱裡。
         answer = Browser(self.base, self.spread()).ask("POST", path, urllib.parse.urlencode({k: v for k, v in fields.items() if v is not None}, doseq=True), FORM)
         self.show(f"換權杖 {path} {changes}", answer)
         return json.loads(answer.raw or b"{}")
 
     def refresh(self, tokens, **changes):
-        fields = {"grant_type": "refresh_token", "client_id": "claude-code", "refresh_token": tokens.get("refresh_token", ""), **changes}
+        fields = {"grant_type": "refresh_token", "client_id": self.client, "refresh_token": tokens.get("refresh_token", ""), **changes}
         answer = Browser(self.base, self.spread()).ask("POST", TOKEN, urllib.parse.urlencode({k: v for k, v in fields.items() if v is not None}), FORM)
         self.show(f"更新權杖 {changes}", answer)
         return json.loads(answer.raw or b"{}")
@@ -508,7 +511,8 @@ def whole(scenario):
     return run
 
 
-PARTS = {"1": (asking, allowing), "2": (starting, using, managing, losing, limits)}
-theirs, mine, wrong = both(Connect, *map(whole, PARTS[sys.argv[1]]))
-wrong += any(hasattr(side, "broken") for side in (theirs, mine))
-sys.exit(bool(wrong))
+if __name__ == "__main__":
+    PARTS = {"1": (asking, allowing), "2": (starting, using, managing, losing, limits)}
+    theirs, mine, wrong = both(Connect, *map(whole, PARTS[sys.argv[1]]))
+    wrong += any(hasattr(side, "broken") for side in (theirs, mine))
+    sys.exit(bool(wrong))

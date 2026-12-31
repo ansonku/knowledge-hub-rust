@@ -172,13 +172,13 @@ async fn lock_content(db: &mut PgConnection, sha256: &str) -> sqlx::Result<()> {
 
 async fn insert_document(
     db: &mut PgConnection,
+    id: Uuid,
     user: &User,
     title: &str,
     format: &str,
     presentation: &str,
     changes: &Changes,
-) -> sqlx::Result<Uuid> {
-    let id = Uuid::new_v4();
+) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO documents_document (id, title, format, category_id, created_by_id, is_trashed, created_at, updated_at,
             presentation, html_mode, gallery_layout, comments_enabled)
@@ -193,8 +193,7 @@ async fn insert_document(
     .execute(&mut *db)
     .await?;
     notices::document_created(db, id).await?;
-    documents::set_tags(db, id, changes.tags.as_deref().unwrap_or(&[])).await?;
-    Ok(id)
+    documents::set_tags(db, id, changes.tags.as_deref().unwrap_or(&[])).await
 }
 
 struct New<'a> {
@@ -266,7 +265,8 @@ pub async fn add_document(app: &App, user: &User, changes: Changes, form: Upload
         return Err(duplicate());
     }
     let title: String = changes.title.clone().unwrap_or_else(|| files::split_name(&filename).0.chars().take(240).collect());
-    let document = insert_document(&mut db, user, &title, &format, "article", &changes).await?;
+    let document = Uuid::new_v4();
+    insert_document(&mut db, document, user, &title, &format, "article", &changes).await?;
     let new = New { document, number: 1, format: &format, filename: &filename, note: &form.note, source: "upload", from: None };
     publish(app, &mut db, user, staged, new).await?;
     db.commit().await?;
@@ -279,6 +279,40 @@ fn markdown_filename(title: &str) -> String {
     let name = name.split(text::is_space).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
     let name: String = name.trim_matches([' ', '.']).chars().take(200).collect();
     format!("{}.md", if name.is_empty() { "document" } else { &name })
+}
+
+/// Python 的 " ".join(text.split())。
+pub fn one_line(value: &str) -> String {
+    value.split(text::is_space).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// 收藏的文章先有文件才放圖片，最後才有內文：開始。
+pub async fn begin_clipped(db: &mut PgConnection, id: Uuid, user: &User, title: &str, changes: &Changes) -> sqlx::Result<()> {
+    insert_document(db, id, user, title, "md", "article", changes).await?;
+    share_files(db).await
+}
+
+/// 同上：存成第一版。
+pub async fn finish_clipped(
+    app: &App,
+    db: &mut PgConnection,
+    document: Uuid,
+    user: &User,
+    title: &str,
+    content: String,
+) -> Result<(), Error> {
+    let site = Site::current(&app.pool).await?;
+    let most = site.document_mb("md");
+    if content.len() as u64 > most as u64 * 1024 * 1024 {
+        return refuse("markdown", &format!("Markdown 文件超過上限 {most} MB。"));
+    }
+    quota::check_space(app, &site, content.len() as i64).await?;
+    let root = app.config.documents.clone();
+    let staged = files::work(move || Staged::from_bytes(&root, content.as_bytes(), "md")).await?;
+    lock_content(db, &staged.sha256).await?;
+    let filename = markdown_filename(title);
+    let new = New { document, number: 1, format: "md", filename: &filename, note: "", source: "clip", from: None };
+    publish(app, db, user, staged, new).await.map(drop)
 }
 
 /// `presentation` 是哪一種文件：文章、錯題本或連結本。
@@ -297,15 +331,15 @@ pub async fn create_markdown_in(
     changes: Changes,
     presentation: &str,
 ) -> Result<Uuid, Error> {
-    let title = changes.title.as_deref().unwrap_or("");
-    let title = title.split(text::is_space).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    let title = one_line(changes.title.as_deref().unwrap_or(""));
     if title.is_empty() {
         return refuse("title", "請輸入標題。");
     }
     let (root, content) = (app.config.documents.clone(), format!("# {title}\n\n"));
     let staged = files::work(move || Staged::from_bytes(&root, content.as_bytes(), "md")).await?;
     lock_content(db, &staged.sha256).await?;
-    let document = insert_document(db, user, &title, "md", presentation, &changes).await?;
+    let document = Uuid::new_v4();
+    insert_document(db, document, user, &title, "md", presentation, &changes).await?;
     let filename = markdown_filename(&title);
     let new = New { document, number: 1, format: "md", filename: &filename, note: "", source: "create", from: None };
     publish(app, db, user, staged, new).await?;

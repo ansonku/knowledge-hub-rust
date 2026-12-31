@@ -125,6 +125,10 @@ const FORGET: &[&str] = &[
     "DELETE FROM linkbooks_linkgroup WHERE document_id = $1",
     "DELETE FROM linkbooks_linkconnection_books WHERE document_id = $1",
     "UPDATE linkbooks_linkconnection SET default_book_id = NULL WHERE default_book_id = $1",
+    // 網頁剪藏
+    "DELETE FROM clipper_clippedarticle WHERE document_id = $1",
+    "DELETE FROM clipper_clipdraftimage WHERE draft_id IN (SELECT id FROM clipper_clipdraft WHERE document_id = $1)",
+    "DELETE FROM clipper_clipdraft WHERE document_id = $1",
     "UPDATE messaging_telegramconfig SET default_album_id = NULL WHERE default_album_id = $1",
     "UPDATE messaging_telegramlink SET current_album_id = NULL WHERE current_album_id = $1",
     "UPDATE messaging_telegramlink SET current_notebook_id = NULL WHERE current_notebook_id = $1",

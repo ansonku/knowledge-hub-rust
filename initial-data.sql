@@ -16,7 +16,8 @@ COPY public.account_emailaddress (id, email, verified, "primary", user_id) FROM 
 COPY public.account_emailconfirmation (id, created, sent, key, email_address_id) FROM stdin;
 \.
 COPY public.allauth_idp_oidc_client (id, name, secret, scopes, type, grant_types, redirect_uris, cors_origins, response_types, skip_consent, created_at, data, owner_id, default_scopes, allow_uri_wildcards) FROM stdin;
-claude-code	Claude Code	!JMZO44t0qm7ZGZDLQQUpAmCp2AdIRAeMzVWn5y6G	connect	public	authorization_code\nrefresh_token	http://localhost:47123/callback\nhttp://127.0.0.1:47123/callback		code	f	2026-12-29 13:19:50.029718+00	\N	\N	connect	f
+chrome-clipper	Chrome	!9uzADo1uyONuJYdXWHrzpri78uTsoR8I60FqCBBN	clip	public	authorization_code\nrefresh_token	https://mbnlgpdmielkeelgephcgpcipgjkhaeb.chromiumapp.org/		code	f	2026-12-31 15:25:38.056361+00	\N	\N	clip	f
+claude-code	Claude Code	!jvxKRGR6F1Jm9Vt0CSRTfilWfmStGcDaxUEKokAP	connect	public	authorization_code\nrefresh_token	http://localhost:47123/callback\nhttp://127.0.0.1:47123/callback		code	f	2026-12-31 15:25:38.491787+00	\N	\N	connect	f
 \.
 COPY public.allauth_idp_oidc_token (id, type, hash, data, created_at, expires_at, scopes, client_id, user_id) FROM stdin;
 \.
@@ -82,14 +83,19 @@ COPY public.django_content_type (id, app_label, model) FROM stdin;
 57	linkbooks	linkpreviousurl
 58	linkbooks	linksettings
 59	linkbooks	linkconnection
-60	account	emailaddress
-61	account	emailconfirmation
-62	socialaccount	socialaccount
-63	socialaccount	socialapp
-64	socialaccount	socialtoken
-65	mfa	authenticator
-66	allauth_idp_oidc	client
-67	allauth_idp_oidc	token
+60	clipper	clipconnection
+61	clipper	clipdraft
+62	clipper	clipdraftimage
+63	clipper	clippedarticle
+64	clipper	clipsettings
+65	account	emailaddress
+66	account	emailconfirmation
+67	socialaccount	socialaccount
+68	socialaccount	socialapp
+69	socialaccount	socialtoken
+70	mfa	authenticator
+71	allauth_idp_oidc	client
+72	allauth_idp_oidc	token
 \.
 COPY public.auth_permission (id, name, content_type_id, codename) FROM stdin;
 1	Can add permission	1	add_permission
@@ -328,38 +334,58 @@ COPY public.auth_permission (id, name, content_type_id, codename) FROM stdin;
 234	Can change link connection	59	change_linkconnection
 235	Can delete link connection	59	delete_linkconnection
 236	Can view link connection	59	view_linkconnection
-237	Can add email address	60	add_emailaddress
-238	Can change email address	60	change_emailaddress
-239	Can delete email address	60	delete_emailaddress
-240	Can view email address	60	view_emailaddress
-241	Can add email confirmation	61	add_emailconfirmation
-242	Can change email confirmation	61	change_emailconfirmation
-243	Can delete email confirmation	61	delete_emailconfirmation
-244	Can view email confirmation	61	view_emailconfirmation
-245	Can add social account	62	add_socialaccount
-246	Can change social account	62	change_socialaccount
-247	Can delete social account	62	delete_socialaccount
-248	Can view social account	62	view_socialaccount
-249	Can add social application	63	add_socialapp
-250	Can change social application	63	change_socialapp
-251	Can delete social application	63	delete_socialapp
-252	Can view social application	63	view_socialapp
-253	Can add social application token	64	add_socialtoken
-254	Can change social application token	64	change_socialtoken
-255	Can delete social application token	64	delete_socialtoken
-256	Can view social application token	64	view_socialtoken
-257	Can add authenticator	65	add_authenticator
-258	Can change authenticator	65	change_authenticator
-259	Can delete authenticator	65	delete_authenticator
-260	Can view authenticator	65	view_authenticator
-261	Can add client	66	add_client
-262	Can change client	66	change_client
-263	Can delete client	66	delete_client
-264	Can view client	66	view_client
-265	Can add token	67	add_token
-266	Can change token	67	change_token
-267	Can delete token	67	delete_token
-268	Can view token	67	view_token
+237	Can add clip connection	60	add_clipconnection
+238	Can change clip connection	60	change_clipconnection
+239	Can delete clip connection	60	delete_clipconnection
+240	Can view clip connection	60	view_clipconnection
+241	Can add clip draft	61	add_clipdraft
+242	Can change clip draft	61	change_clipdraft
+243	Can delete clip draft	61	delete_clipdraft
+244	Can view clip draft	61	view_clipdraft
+245	Can add clip draft image	62	add_clipdraftimage
+246	Can change clip draft image	62	change_clipdraftimage
+247	Can delete clip draft image	62	delete_clipdraftimage
+248	Can view clip draft image	62	view_clipdraftimage
+249	Can add clipped article	63	add_clippedarticle
+250	Can change clipped article	63	change_clippedarticle
+251	Can delete clipped article	63	delete_clippedarticle
+252	Can view clipped article	63	view_clippedarticle
+253	Can add clip settings	64	add_clipsettings
+254	Can change clip settings	64	change_clipsettings
+255	Can delete clip settings	64	delete_clipsettings
+256	Can view clip settings	64	view_clipsettings
+257	Can add email address	65	add_emailaddress
+258	Can change email address	65	change_emailaddress
+259	Can delete email address	65	delete_emailaddress
+260	Can view email address	65	view_emailaddress
+261	Can add email confirmation	66	add_emailconfirmation
+262	Can change email confirmation	66	change_emailconfirmation
+263	Can delete email confirmation	66	delete_emailconfirmation
+264	Can view email confirmation	66	view_emailconfirmation
+265	Can add social account	67	add_socialaccount
+266	Can change social account	67	change_socialaccount
+267	Can delete social account	67	delete_socialaccount
+268	Can view social account	67	view_socialaccount
+269	Can add social application	68	add_socialapp
+270	Can change social application	68	change_socialapp
+271	Can delete social application	68	delete_socialapp
+272	Can view social application	68	view_socialapp
+273	Can add social application token	69	add_socialtoken
+274	Can change social application token	69	change_socialtoken
+275	Can delete social application token	69	delete_socialtoken
+276	Can view social application token	69	view_socialtoken
+277	Can add authenticator	70	add_authenticator
+278	Can change authenticator	70	change_authenticator
+279	Can delete authenticator	70	delete_authenticator
+280	Can view authenticator	70	view_authenticator
+281	Can add client	71	add_client
+282	Can change client	71	change_client
+283	Can delete client	71	delete_client
+284	Can view client	71	view_client
+285	Can add token	72	add_token
+286	Can change token	72	change_token
+287	Can delete token	72	delete_token
+288	Can view token	72	view_token
 \.
 COPY public.auth_group_permissions (id, group_id, permission_id) FROM stdin;
 \.
@@ -371,109 +397,121 @@ COPY public.backups_backupschedule (id, enabled, every, weekday, day, "time", up
 \.
 COPY public.backups_backupstate (id, scanned_at, used_bytes, disk_total_bytes, disk_free_bytes, worker_seen_at) FROM stdin;
 \.
-COPY public.comments_blockedcount (id, hour, reason, count) FROM stdin;
-\.
-COPY public.comments_visitor (id, token_hash, name, trusted_at, blocked_at, created_at, last_seen_at) FROM stdin;
+COPY public.clipper_clipconnection (id, client, name, grant_id, expires_at, last_used_at, created_at, user_id) FROM stdin;
 \.
 COPY public.documents_category (id, name, parent_id, color, description, "position") FROM stdin;
 \.
 COPY public.documents_document (id, title, format, is_trashed, created_at, updated_at, category_id, created_by_id, current_version_id, trashed_at, gallery_layout, presentation, cover_image_id, html_mode, cover_crop, comments_enabled) FROM stdin;
+\.
+COPY public.clipper_clipdraft (id, created_at, connection_id, document_id) FROM stdin;
+\.
+COPY public.clipper_clipdraftimage (id, sha256, format, width, height, size, draft_id) FROM stdin;
+\.
+COPY public.clipper_clippedarticle (document_id, url, url_key, author, published_on, clipped_at, connection_id) FROM stdin;
+\.
+COPY public.clipper_clipsettings (id, enabled, updated_at, updated_by_id) FROM stdin;
+\.
+COPY public.comments_blockedcount (id, hour, reason, count) FROM stdin;
+\.
+COPY public.comments_visitor (id, token_hash, name, trusted_at, blocked_at, created_at, last_seen_at) FROM stdin;
 \.
 COPY public.comments_comment (id, reply_to_deleted, visitor_name, text, text_hash, has_link, status, created_at, approved_at, deleted_at, approved_by_id, deleted_by_id, document_id, parent_id, reply_to_id, user_id, visitor_id) FROM stdin;
 \.
 COPY public.comments_commentsettings (id, enabled, review, admin_name, blocked_words, per_10_minutes, per_day, pending_limit, updated_at, updated_by_id) FROM stdin;
 \.
 COPY public.django_migrations (id, app, name, applied) FROM stdin;
-1	contenttypes	0001_initial	2026-12-29 13:19:48.464318+00
-2	contenttypes	0002_remove_content_type_name	2026-12-29 13:19:48.467554+00
-3	auth	0001_initial	2026-12-29 13:19:48.478029+00
-4	auth	0002_alter_permission_name_max_length	2026-12-29 13:19:48.480459+00
-5	auth	0003_alter_user_email_max_length	2026-12-29 13:19:48.482477+00
-6	auth	0004_alter_user_username_opts	2026-12-29 13:19:48.48446+00
-7	auth	0005_alter_user_last_login_null	2026-12-29 13:19:48.48653+00
-8	auth	0006_require_contenttypes_0002	2026-12-29 13:19:48.487315+00
-9	auth	0007_alter_validators_add_error_messages	2026-12-29 13:19:48.489103+00
-10	auth	0008_alter_user_username_max_length	2026-12-29 13:19:48.491188+00
-11	auth	0009_alter_user_last_name_max_length	2026-12-29 13:19:48.493144+00
-12	auth	0010_alter_group_name_max_length	2026-12-29 13:19:48.496014+00
-13	auth	0011_update_proxy_permissions	2026-12-29 13:19:48.497763+00
-14	auth	0012_alter_user_first_name_max_length	2026-12-29 13:19:48.499595+00
-15	users	0001_initial	2026-12-29 13:19:48.509981+00
-16	account	0001_initial	2026-12-29 13:19:48.5211+00
-17	account	0002_email_max_length	2026-12-29 13:19:48.525058+00
-18	account	0003_alter_emailaddress_create_unique_verified_email	2026-12-29 13:19:48.530398+00
-19	account	0004_alter_emailaddress_drop_unique_email	2026-12-29 13:19:48.536842+00
-20	account	0005_emailaddress_idx_upper_email	2026-12-29 13:19:48.540736+00
-21	account	0006_emailaddress_lower	2026-12-29 13:19:48.544929+00
-22	account	0007_emailaddress_idx_email	2026-12-29 13:19:48.552509+00
-23	account	0008_emailaddress_unique_primary_email_fixup	2026-12-29 13:19:48.557144+00
-24	account	0009_emailaddress_unique_primary_email	2026-12-29 13:19:48.560247+00
-25	allauth_idp_oidc	0001_initial	2026-12-29 13:19:48.573566+00
-26	allauth_idp_oidc	0002_client_default_scopes	2026-12-29 13:19:48.577791+00
-27	allauth_idp_oidc	0003_client_allow_uri_wildcards	2026-12-29 13:19:48.582092+00
-28	backups	0001_initial	2026-12-29 13:19:48.591853+00
-29	backups	0002_pre_reset_source	2026-12-29 13:19:48.59529+00
-30	backups	0003_site_operations_and_counts	2026-12-29 13:19:48.603769+00
-31	backups	0004_imported_backups	2026-12-29 13:19:48.607074+00
-32	backups	0005_schedule	2026-12-29 13:19:48.618457+00
-33	backups	0006_schedule_keep	2026-12-29 13:19:48.627633+00
-34	documents	0001_initial	2026-12-29 13:19:48.668512+00
-35	documents	0002_version_path_length	2026-12-29 13:19:48.675619+00
-36	documents	0003_previewticket	2026-12-29 13:19:48.685982+00
-37	documents	0004_previewticket_allow_historical_versionrestoreaudit	2026-12-29 13:19:48.703413+00
-38	documents	0005_documenttrashaudit_pendingdocumentdeletion_and_more	2026-12-29 13:19:48.741395+00
-39	documents	0006_article_publication	2026-12-29 13:19:48.79165+00
-40	documents	0007_workspace_favorites_views_activity	2026-12-29 13:19:48.829203+00
-41	documents	0008_backfill_document_activity	2026-12-29 13:19:48.841037+00
-42	documents	0009_site_settings	2026-12-29 13:19:48.855478+00
-43	documents	0010_collection_colors	2026-12-29 13:19:48.866067+00
-44	documents	0011_article_view_daily	2026-12-29 13:19:48.878035+00
-45	documents	0012_featured_articles	2026-12-29 13:19:48.896273+00
-46	documents	0013_site_notice	2026-12-29 13:19:48.951135+00
-47	documents	0014_document_images	2026-12-29 13:19:49.000998+00
-48	documents	0015_deletable_versions	2026-12-29 13:19:49.108205+00
-49	documents	0016_document_videos	2026-12-29 13:19:49.161703+00
-50	documents	0017_document_presentation	2026-12-29 13:19:49.182268+00
-51	documents	0018_gallery_settings	2026-12-29 13:19:49.228074+00
-52	documents	0019_lightbox_reduced_motion	2026-12-29 13:19:49.238037+00
-53	documents	0020_version_links	2026-12-29 13:19:49.27053+00
-54	documents	0021_lightbox_interval	2026-12-29 13:19:49.280462+00
-55	documents	0022_document_cover	2026-12-29 13:19:49.295573+00
-56	documents	0023_storage_limit	2026-12-29 13:19:49.30494+00
-57	documents	0024_file_limits	2026-12-29 13:19:49.342215+00
-58	documents	0025_require_admin_mfa	2026-12-29 13:19:49.352117+00
-59	documents	0026_html_run	2026-12-29 13:19:49.407054+00
-60	documents	0027_category_position	2026-12-29 13:19:49.422302+00
-61	documents	0028_cover_crop	2026-12-29 13:19:49.432912+00
-62	documents	0029_cover_ratio	2026-12-29 13:19:49.453929+00
-63	documents	0030_photo_taken_at	2026-12-29 13:19:49.476022+00
-64	documents	0031_public_wording	2026-12-29 13:19:49.502218+00
-65	documents	0032_comments_enabled	2026-12-29 13:19:49.513403+00
-66	comments	0001_initial	2026-12-29 13:19:49.609086+00
-67	comments	0002_blocked_count	2026-12-29 13:19:49.611686+00
-68	documents	0033_mistake_notebooks	2026-12-29 13:19:49.623928+00
-69	documents	0034_link_books	2026-12-29 13:19:49.634466+00
-70	faces	0001_initial	2026-12-29 13:19:49.791496+00
-71	faces	0002_job_threshold	2026-12-29 13:19:49.807286+00
-72	linkbooks	0001_link_books	2026-12-29 13:19:49.912414+00
-73	linkbooks	0002_connections	2026-12-29 13:19:50.012017+00
-74	linkbooks	0003_claude_code	2026-12-29 13:19:50.030462+00
-75	messaging	0001_initial	2026-12-29 13:19:50.134997+00
-76	messaging	0002_photo_uploads	2026-12-29 13:19:50.30419+00
-77	messaging	0003_notebook_uploads	2026-12-29 13:19:50.427122+00
-78	mfa	0001_initial	2026-12-29 13:19:50.448896+00
-79	mfa	0002_authenticator_timestamps	2026-12-29 13:19:50.478781+00
-80	mfa	0003_authenticator_type_uniq	2026-12-29 13:19:50.523202+00
-81	mistakes	0001_initial	2026-12-29 13:19:50.572666+00
-82	sessions	0001_initial	2026-12-29 13:19:50.576471+00
-83	socialaccount	0001_initial	2026-12-29 13:19:50.642165+00
-84	socialaccount	0002_token_max_lengths	2026-12-29 13:19:50.662392+00
-85	socialaccount	0003_extra_data_default_dict	2026-12-29 13:19:50.680884+00
-86	socialaccount	0004_app_provider_id_settings	2026-12-29 13:19:50.701135+00
-87	socialaccount	0005_socialtoken_nullable_app	2026-12-29 13:19:50.723836+00
-88	socialaccount	0006_alter_socialaccount_extra_data	2026-12-29 13:19:50.743978+00
-89	users	0002_account_lifecycle	2026-12-29 13:19:50.834059+00
-90	users	0003_setup_state	2026-12-29 13:19:50.836517+00
+1	contenttypes	0001_initial	2026-12-31 15:25:36.842025+00
+2	contenttypes	0002_remove_content_type_name	2026-12-31 15:25:36.844987+00
+3	auth	0001_initial	2026-12-31 15:25:36.860978+00
+4	auth	0002_alter_permission_name_max_length	2026-12-31 15:25:36.86341+00
+5	auth	0003_alter_user_email_max_length	2026-12-31 15:25:36.865616+00
+6	auth	0004_alter_user_username_opts	2026-12-31 15:25:36.867851+00
+7	auth	0005_alter_user_last_login_null	2026-12-31 15:25:36.870239+00
+8	auth	0006_require_contenttypes_0002	2026-12-31 15:25:36.871032+00
+9	auth	0007_alter_validators_add_error_messages	2026-12-31 15:25:36.872953+00
+10	auth	0008_alter_user_username_max_length	2026-12-31 15:25:36.87505+00
+11	auth	0009_alter_user_last_name_max_length	2026-12-31 15:25:36.876764+00
+12	auth	0010_alter_group_name_max_length	2026-12-31 15:25:36.882272+00
+13	auth	0011_update_proxy_permissions	2026-12-31 15:25:36.884133+00
+14	auth	0012_alter_user_first_name_max_length	2026-12-31 15:25:36.886563+00
+15	users	0001_initial	2026-12-31 15:25:36.897563+00
+16	account	0001_initial	2026-12-31 15:25:36.908817+00
+17	account	0002_email_max_length	2026-12-31 15:25:36.913039+00
+18	account	0003_alter_emailaddress_create_unique_verified_email	2026-12-31 15:25:36.918597+00
+19	account	0004_alter_emailaddress_drop_unique_email	2026-12-31 15:25:36.988689+00
+20	account	0005_emailaddress_idx_upper_email	2026-12-31 15:25:36.99274+00
+21	account	0006_emailaddress_lower	2026-12-31 15:25:36.998728+00
+22	account	0007_emailaddress_idx_email	2026-12-31 15:25:37.003739+00
+23	account	0008_emailaddress_unique_primary_email_fixup	2026-12-31 15:25:37.008241+00
+24	account	0009_emailaddress_unique_primary_email	2026-12-31 15:25:37.011612+00
+25	allauth_idp_oidc	0001_initial	2026-12-31 15:25:37.024092+00
+26	allauth_idp_oidc	0002_client_default_scopes	2026-12-31 15:25:37.027803+00
+27	allauth_idp_oidc	0003_client_allow_uri_wildcards	2026-12-31 15:25:37.0308+00
+28	backups	0001_initial	2026-12-31 15:25:37.039859+00
+29	backups	0002_pre_reset_source	2026-12-31 15:25:37.04336+00
+30	backups	0003_site_operations_and_counts	2026-12-31 15:25:37.051233+00
+31	backups	0004_imported_backups	2026-12-31 15:25:37.053889+00
+32	backups	0005_schedule	2026-12-31 15:25:37.063379+00
+33	backups	0006_schedule_keep	2026-12-31 15:25:37.071228+00
+34	documents	0001_initial	2026-12-31 15:25:37.120852+00
+35	documents	0002_version_path_length	2026-12-31 15:25:37.12668+00
+36	documents	0003_previewticket	2026-12-31 15:25:37.135292+00
+37	documents	0004_previewticket_allow_historical_versionrestoreaudit	2026-12-31 15:25:37.151113+00
+38	documents	0005_documenttrashaudit_pendingdocumentdeletion_and_more	2026-12-31 15:25:37.211417+00
+39	documents	0006_article_publication	2026-12-31 15:25:37.229177+00
+40	documents	0007_workspace_favorites_views_activity	2026-12-31 15:25:37.262902+00
+41	documents	0008_backfill_document_activity	2026-12-31 15:25:37.274429+00
+42	documents	0009_site_settings	2026-12-31 15:25:37.287796+00
+43	documents	0010_collection_colors	2026-12-31 15:25:37.297026+00
+44	documents	0011_article_view_daily	2026-12-31 15:25:37.307542+00
+45	documents	0012_featured_articles	2026-12-31 15:25:37.32417+00
+46	documents	0013_site_notice	2026-12-31 15:25:37.372382+00
+47	documents	0014_document_images	2026-12-31 15:25:37.421758+00
+48	documents	0015_deletable_versions	2026-12-31 15:25:37.518549+00
+49	documents	0016_document_videos	2026-12-31 15:25:37.565555+00
+50	documents	0017_document_presentation	2026-12-31 15:25:37.583383+00
+51	documents	0018_gallery_settings	2026-12-31 15:25:37.623105+00
+52	documents	0019_lightbox_reduced_motion	2026-12-31 15:25:37.632133+00
+53	documents	0020_version_links	2026-12-31 15:25:37.665464+00
+54	documents	0021_lightbox_interval	2026-12-31 15:25:37.677515+00
+55	documents	0022_document_cover	2026-12-31 15:25:37.691431+00
+56	documents	0023_storage_limit	2026-12-31 15:25:37.700029+00
+57	documents	0024_file_limits	2026-12-31 15:25:37.733546+00
+58	documents	0025_require_admin_mfa	2026-12-31 15:25:37.74274+00
+59	documents	0026_html_run	2026-12-31 15:25:37.793652+00
+60	documents	0027_category_position	2026-12-31 15:25:37.808061+00
+61	documents	0028_cover_crop	2026-12-31 15:25:37.818109+00
+62	documents	0029_cover_ratio	2026-12-31 15:25:37.838004+00
+63	documents	0030_photo_taken_at	2026-12-31 15:25:37.858858+00
+64	documents	0031_public_wording	2026-12-31 15:25:37.884623+00
+65	documents	0032_comments_enabled	2026-12-31 15:25:37.89446+00
+66	documents	0033_mistake_notebooks	2026-12-31 15:25:37.906893+00
+67	documents	0034_link_books	2026-12-31 15:25:37.961948+00
+68	clipper	0001_initial	2026-12-31 15:25:38.044352+00
+69	clipper	0002_chrome	2026-12-31 15:25:38.057033+00
+70	comments	0001_initial	2026-12-31 15:25:38.096178+00
+71	comments	0002_blocked_count	2026-12-31 15:25:38.098715+00
+72	faces	0001_initial	2026-12-31 15:25:38.258178+00
+73	faces	0002_job_threshold	2026-12-31 15:25:38.269382+00
+74	linkbooks	0001_link_books	2026-12-31 15:25:38.374955+00
+75	linkbooks	0002_connections	2026-12-31 15:25:38.47404+00
+76	linkbooks	0003_claude_code	2026-12-31 15:25:38.492495+00
+77	messaging	0001_initial	2026-12-31 15:25:38.58985+00
+78	messaging	0002_photo_uploads	2026-12-31 15:25:38.824385+00
+79	messaging	0003_notebook_uploads	2026-12-31 15:25:38.858549+00
+80	mfa	0001_initial	2026-12-31 15:25:38.882688+00
+81	mfa	0002_authenticator_timestamps	2026-12-31 15:25:38.909469+00
+82	mfa	0003_authenticator_type_uniq	2026-12-31 15:25:38.957013+00
+83	mistakes	0001_initial	2026-12-31 15:25:39.003331+00
+84	sessions	0001_initial	2026-12-31 15:25:39.006923+00
+85	socialaccount	0001_initial	2026-12-31 15:25:39.065873+00
+86	socialaccount	0002_token_max_lengths	2026-12-31 15:25:39.08552+00
+87	socialaccount	0003_extra_data_default_dict	2026-12-31 15:25:39.100484+00
+88	socialaccount	0004_app_provider_id_settings	2026-12-31 15:25:39.120807+00
+89	socialaccount	0005_socialtoken_nullable_app	2026-12-31 15:25:39.141739+00
+90	socialaccount	0006_alter_socialaccount_extra_data	2026-12-31 15:25:39.15762+00
+91	users	0002_account_lifecycle	2026-12-31 15:25:39.241449+00
+92	users	0003_setup_state	2026-12-31 15:25:39.243795+00
 \.
 COPY public.django_session (session_key, session_data, expire_date) FROM stdin;
 \.
@@ -588,14 +626,14 @@ SELECT pg_catalog.setval('public.account_emailconfirmation_id_seq', 1, false);
 SELECT pg_catalog.setval('public.allauth_idp_oidc_token_id_seq', 1, false);
 SELECT pg_catalog.setval('public.auth_group_id_seq', 1, false);
 SELECT pg_catalog.setval('public.auth_group_permissions_id_seq', 1, false);
-SELECT pg_catalog.setval('public.auth_permission_id_seq', 268, true);
+SELECT pg_catalog.setval('public.auth_permission_id_seq', 288, true);
 SELECT pg_catalog.setval('public.backups_backupjob_id_seq', 1, false);
 SELECT pg_catalog.setval('public.backups_backuprecord_id_seq', 1, false);
 SELECT pg_catalog.setval('public.backups_backupstate_id_seq', 1, false);
 SELECT pg_catalog.setval('public.comments_blockedcount_id_seq', 1, false);
 SELECT pg_catalog.setval('public.comments_visitor_id_seq', 1, false);
-SELECT pg_catalog.setval('public.django_content_type_id_seq', 67, true);
-SELECT pg_catalog.setval('public.django_migrations_id_seq', 90, true);
+SELECT pg_catalog.setval('public.django_content_type_id_seq', 72, true);
+SELECT pg_catalog.setval('public.django_migrations_id_seq', 92, true);
 SELECT pg_catalog.setval('public.documents_articlepublicationaudit_id_seq', 1, false);
 SELECT pg_catalog.setval('public.documents_articleviewdaily_id_seq', 1, false);
 SELECT pg_catalog.setval('public.documents_document_tags_id_seq', 1, false);

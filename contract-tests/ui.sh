@@ -65,7 +65,7 @@ PY
 fi
 step "測試"
 status=0
-docker run --rm --network host --ipc=host -v "$km/tests/ui:/tests:ro" -v "$root/contract-tests/ui:/own:ro" -e PYTHONPATH=/tests -v "$work/credentials:/credentials:ro" -v "$wheels:/wheels:ro" -v "$out:/out" \
+docker run --rm --network host --ipc=host -v "$km/tests/ui:/tests:ro" -v "$root/contract-tests/ui:/own:ro" -v "$km/extension:/extension:ro" -v "$km/tests/clipper/pages:/pages:ro" -e PYTHONPATH=/tests -v "$work/credentials:/credentials:ro" -v "$wheels:/wheels:ro" -v "$out:/out" \
   -e UI_BASE="http://127.0.0.1:$port" -e OWNER="$(id -u):$(id -g)" -e PYTHONDONTWRITEBYTECODE=1 "$playwright_image" bash -c "$playwright_install"'
     failed=()
     for name in "$@"; do

@@ -108,6 +108,11 @@ pub fn checked(value: &str) -> Result<String, String> {
     Ok(url.into())
 }
 
+/// 網址的網域名稱，沒有埠號。
+pub fn host_of(url: &str) -> Option<String> {
+    split(url).map(|parts| parts.host).filter(|host| !host.is_empty())
+}
+
 /// claude.ai 的同一份文件有兩種寫法：UUID，或同一個數字的 Base58。
 fn claude_document(parts: &Parts) -> Option<Uuid> {
     if !matches!(parts.host.as_str(), "claude.ai" | "www.claude.ai") {

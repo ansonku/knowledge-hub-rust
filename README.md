@@ -79,6 +79,7 @@ contract-tests/comments.sh                  # 留言、審核、通知
 contract-tests/mistakes.sh                  # 錯題本
 contract-tests/linkbooks.sh                 # 連結本
 contract-tests/connect.sh                   # AI 工具連線：同意頁、權杖、MCP 工具、管理連線（兩部分同時跑）
+contract-tests/clipper.sh                   # 網頁剪藏：擴充功能登入、收藏文章和圖片、管理連線（需要 Python 的 Pillow）
 contract-tests/admin.sh                     # 網站設定和管理中心
 contract-tests/messaging.sh [photos|service]    # Telegram 設定頁和通知、傳照片、messenger 服務；連到假的 Telegram
 contract-tests/backups.sh                   # 備份頁、維護頁、首次設定時還原
@@ -95,7 +96,7 @@ contract-tests/addresses.sh                 # 連結本的網址規則：兩萬�
 
 `accounts.sh` 會在 Rust 版自己的資料庫重建 `rt-` 開頭的測試帳號，並清掉那裡的次數限制；不會動到開發站。重跑以前要重新啟動 Rust 版，否則上一次猜錯密碼的次數還算著。
 
-`documents.sh`、`media.sh`、`comments.sh`、`mistakes.sh`、`linkbooks.sh`、`connect.sh`、`admin.sh`、`messaging.sh`、`backups.sh` 和 `backup-service.sh` 各自用複製出來的資料，可以同時執行；要先建立一次測試帳號，再設定 `KEEP_ACCOUNTS=1`，否則後開始的會讓先開始的登出。
+`documents.sh`、`media.sh`、`comments.sh`、`mistakes.sh`、`linkbooks.sh`、`connect.sh`、`clipper.sh`、`admin.sh`、`messaging.sh`、`backups.sh` 和 `backup-service.sh` 各自用複製出來的資料，可以同時執行；要先建立一次測試帳號，再設定 `KEEP_ACCOUNTS=1`，否則後開始的會讓先開始的登出。
 
 `bench/run.sh` 比較兩個版本的速度和記憶體（約 8 分鐘，先執行 `cargo build --release`）。用暫時複製的資料，測的時候不要執行其他程式。
 
@@ -121,7 +122,7 @@ km-rust check-document-storage [--quarantine]        # 比對資料庫和實際�
 - [x] 2. 登入、session、CSRF、權限、雙因素驗證、成員管理、首次設定
 - [x] 3. 文件、版本、集合與標籤、回收桶、會員閱讀、發布管理
 - [x] 4. 圖片、影片、HTML 預覽
-- [x] 5. 留言、錯題本、連結本、AI 工具連線（OAuth、MCP）
+- [x] 5. 留言、錯題本、連結本、AI 工具連線（OAuth、MCP）、網頁剪藏
 - [x] 6. 網站設定、管理中心、Telegram、備份與還原
 
 ## 已知的差異
@@ -140,6 +141,9 @@ km-rust check-document-storage [--quarantine]        # 比對資料庫和實際�
 - 公開留言取得代號的網址，id 格式錯誤而且方法不對時回 405，Django 版回 404。
 - 換權杖時網址帶了查詢參數的錯誤回應多了 `Cache-Control: no-store`；拒絕的網頁一律不讓瀏覽器快取。
 - 一個連線勾選的書依加入的順序列出；Django 版沒有規定順序。
+- 網頁剪藏的連線依加入的時間列出；Django 版的順序不固定。
+- 內容超過 2.5 MB 的 JSON 回 413 和說明，Django 版回 400 的網頁。
+- 刪除剪藏的連線時，還沒收藏完的圖片檔案會一起刪掉；Django 版會留在 `staging/`。
 - 可以更新 2026-12-01（第一版備份功能）之後的資料庫和備份；更早的會拒絕，要先用 Django 版更新一次。
 - 隔離區 `quarantine/` 只有執行程式的帳號能讀；Django 版的資料夾其他人也能列出檔名。
 - 沒有預期到的錯誤（例如沒有權限寫入），說明文字的細節和 Django 版不同。

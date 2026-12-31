@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::{
     App,
     activity::{self, Snapshot},
+    clipper,
     collections::Collections,
     covers, files,
     input::{self, Input, Table, Text},
@@ -457,6 +458,7 @@ async fn detail(app: &App, visit: &Visit, id: Uuid, with_state: bool) -> Answer 
     body["preview_available"] = json!(can_run(app, &visit.headers, &site, &row.format, &row.html_mode));
     body["html_run_site_enabled"] = json!(site.html_run_enabled);
     body["comments_site_enabled"] = json!(comments.unwrap_or(false));
+    body["clipped"] = json!(clipper::source_of(&mut *app.pool.acquire().await?, id).await?);
     web::ok(body)
 }
 

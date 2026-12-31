@@ -12,7 +12,7 @@ use sqlx::{AssertSqlSafe, FromRow, PgConnection, types::Json};
 use uuid::Uuid;
 
 use crate::{
-    App, activity,
+    App, activity, clipper,
     collections::Collections,
     documents,
     input::{Input, Text},
@@ -112,6 +112,9 @@ async fn publish(app: &App, db: &mut PgConnection, id: Uuid, actor: Uuid, reques
         "mistakes" => return Err(Error::Invalid(json!({ "detail": "錯題本不能公開。" }))),
         "links" => return Err(Error::Invalid(json!({ "detail": "連結本不能公開。" }))),
         _ => {}
+    }
+    if clipper::source_of(db, id).await?.is_some() {
+        return Err(Error::Invalid(json!({ "detail": "收藏的文章不能公開。要分享給別人，請傳原文網址。" })));
     }
     if confirmed.as_ref() != Some(&title) {
         return Err(Error::Invalid(json!(["文件標題已變更，請重新開啟發布設定後確認。"])));
