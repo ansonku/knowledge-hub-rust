@@ -1,8 +1,14 @@
 """文件、版本、集合、標籤、回收桶和發布的操作。執行：contract-tests/documents.sh"""
 import json
+import pathlib
 import sys
+import urllib.parse
 
 from pair import ZERO, both, Side, sql
+
+# 測試用的小 PDF 由 km 的程式產生。
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "km/backend/documents"))
+from pdf_samples import sample  # noqa: E402
 
 
 def errors(side):
@@ -189,6 +195,82 @@ def daily(side):
     side.do("POST", f"/api/trash/{other}/delete/", {"title": "另存", "confirm": True})
 
 
+def pdf(side):
+    """PDF：權限、壞掉的檔案、版本、分段下載、搜尋的頁碼、不能公開。"""
+    d = "/api/documents/"
+    words = ["Alpha manual start", "", "REG A LOCK watchdog", "第四頁 看門狗", "Entry . . . . . . . . . . . . . . . . . . . . . . . . . . . watchdog reset", "watchdog far " + "x " * 60 + "reset",
+             "the watchdog reset (a.c) " + "tail " * 40] + [f"Chapter {n} valve" for n in range(8, 53)]
+    book, scan = sample(words), sample(["", ""])
+    for who in ("rt-editor", "rt-viewer", "rt-admin"):
+        side.who = who
+        side.send(d, "手冊 1.PDF", book, title="PDF 手冊")
+    side.send(d, "again.pdf", book)
+    for name, content in (("empty.pdf", b""), ("text.pdf", b"not a pdf"), ("cut.pdf", b"%PDF-1.4\nbroken"), ("locked.pdf", sample(["secret"], password="x")), ("late.pdf", b" " * 1100 + book), ("book.html", book)):
+        side.send(d, name, content)
+    side.send(d, "junk.pdf", b"junk\n" + sample(["junk before"]))
+    side.send(d, "nocopy.pdf", sample(["do not copy"], no_copying=True))
+    blank = side.send(d, "scan.pdf", scan)["id"]
+    one = json.loads(side.people[side.who].ask("GET", d + "?q=PDF+%E6%89%8B%E5%86%8A").raw)["results"][0]
+    at, first = f"{d}{one['id']}/", one["current_version"]["id"]
+    side.do("GET", at)
+    side.do("GET", f"{d}{blank}/")
+    for name, content in (("b.md", b"# no"), ("b.pdf", book), ("b.pdf", sample(["second watchdog"]))):
+        side.send(at + "versions/", name, content)
+    second = side.do("GET", at)["current_version"]["id"]
+    side.send(at + "markdown/", "b.pdf", sample(["edit"]), base_version=second)
+    side.do("POST", f"{at}versions/{first}/restore/", {"base_version": second, "note": "回到第一版"})
+    side.do("GET", at + "versions/")
+    for version in (first, second):
+        for path in ("", "reading/", "preview/"):
+            side.do("GET", f"{at}versions/{version}/{path}")
+    size = len(book)
+    for asked in (None, "bytes=0-99", f"bytes={size - 10}-", "bytes=-20", f"bytes=-{size * 2}", "bytes=-0", f"bytes={size}-", f"bytes=5-{size * 9}", "bytes=9-5", "bytes=0-1,5-6", "bytes=x-", "bytes=-", "items=0-5",
+                  "bytes=" + "1" * 19 + "-", " bytes=3-4 "):
+        for held in (None, "right", '"wrong"'):
+            for path in (f"{at}versions/{first}/download/", at + "download/"):
+                headers = {} if asked is None else {"Range": asked}
+                if held:
+                    headers["If-Range"] = side.people[side.who].ask("GET", path).headers["ETag"] if held == "right" else held
+                answer = side.people[side.who].ask("GET", path, headers=headers)
+                named = {name: answer.headers.get(name) for name in ("Content-Type", "Content-Length", "Content-Range", "Content-Disposition", "Accept-Ranges", "ETag", "Cache-Control",
+                                                                     "Content-Security-Policy", "X-Content-Type-Options")}
+                side.steps.append((f"分段 {asked} {held} {path[-20:]}", side.plain(f"{answer.status} {named} {answer.raw.hex()}")))
+    for who in ("rt-admin", "rt-viewer"):
+        side.who = who
+        for q in ("watchdog", "watchdog reset", "reset watchdog", "reg_a_lock", "REG_A__LOCK", "_", "valve", "chapter valve", "看門狗", "看門狗 watchdog", "a.c", "手冊", "手冊 watchdog", "手冊 沒有", "沒有", "", " ", "x" * 241, "%"):
+            query = urllib.parse.quote(q)
+            side.do("GET", f"{d}?q={query}&file_format=pdf")
+            side.do("GET", f"/api/read/articles/?q={query}")
+            for page in ("", "&page=2", "&page=3", "&page=0", "&page=x"):
+                side.do("GET", f"{at}pages/?q={query}{page}")
+        side.do("GET", f"{d}{blank}/pages/?q=a")
+        side.do("GET", f"{d}{ZERO}/pages/?q=a")
+        side.do("GET", at + "pages/")
+        side.do("POST", at + "pages/?q=a")
+        side.do("GET", f"/api/read/articles/{one['id']}/")
+        side.do("GET", f"/api/read/articles/{blank}/")
+    side.who = "rt-admin"
+    now = side.do("GET", at)["current_version"]["id"]
+    side.do("PUT", at + "publication/", {"version": now, "title": "PDF 手冊"})
+    side.do("PUT", at + "publication/", {"version": now, "title": "x"})
+    side.do("POST", at + "preview/")
+    side.do("PATCH", at, {"title": "換了名字"})
+    for most in (1, 101, None):
+        # 只比上限：資料庫實際占用的大小兩邊不一定相同。
+        answer = side.people[side.who].json("PUT", "/api/admin/storage/", json.dumps({"file_limits": {"pdf": most}}))
+        side.steps.append((f"PDF 上限 {most}", f"{answer.status} {json.loads(answer.raw)['file_limits']}"))
+        side.send(d, "big.pdf", book + b"%" * (1 << 20))
+    # 以前沒有存下文字的版本，由維護作業補上。
+    sql(side.database, f"UPDATE documents_version SET search_text = NULL WHERE document_id = '{one['id']}'")
+    side.do("GET", at)
+    side.do("POST", f"{at}versions/{second}/restore/", {"base_version": now})
+    sql(side.database, f"UPDATE documents_version SET search_text = NULL WHERE document_id = '{one['id']}'")
+    side.do("POST", "/api/admin/system/maintenance/")
+    side.do("GET", f"{at}pages/?q=watchdog")
+    side.do("DELETE", at)
+    side.do("GET", at + "pages/?q=a")
+
+
 def covers(side):
     """真實文件的封面和裁切範圍。"""
     side.who = "rt-admin"
@@ -220,4 +302,4 @@ def forget(side):
         side.do("POST", f"/api/trash/{pk}/delete/", {"title": title, "confirm": True})
 
 
-sys.exit(bool(both(Side, errors, daily, covers, forget)[2]))
+sys.exit(bool(both(Side, errors, daily, pdf, covers, forget)[2]))

@@ -10,7 +10,7 @@ use sqlx::{AssertSqlSafe, PgPool, types::Json};
 use uuid::Uuid;
 
 use crate::{
-    App, backups, comments, face_admin, files, images, messaging, quota,
+    App, backups, comments, face_admin, files, images, messaging, pdf, quota,
     site::Site,
     trash,
     users::audit,
@@ -257,6 +257,9 @@ pub async fn index_missing(app: &App) -> Result<Value, Error> {
         let root = app.config.documents.clone();
         let text = files::work(move || {
             let content = files::read_version(&root, document, version, &path)?;
+            if format == "pdf" {
+                return pdf::extract(&root.join(path)).map(|found| Some(found.0));
+            }
             Ok(String::from_utf8(content).ok().map(|text| files::searchable(&text, &format)))
         })
         .await;

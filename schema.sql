@@ -581,12 +581,14 @@ CREATE TABLE public.documents_sitesettings (
     content_kind character varying(8) NOT NULL,
     home_eyebrow character varying(20) NOT NULL,
     home_eyebrow_hidden boolean NOT NULL,
+    pdf_max_mb smallint,
     CONSTRAINT documents_sitesettings_html_max_mb_check CHECK ((html_max_mb >= 0)),
     CONSTRAINT documents_sitesettings_id_check CHECK ((id >= 0)),
     CONSTRAINT documents_sitesettings_image_max_mb_check CHECK ((image_max_mb >= 0)),
     CONSTRAINT documents_sitesettings_lightbox_backdrop_check CHECK ((lightbox_backdrop >= 0)),
     CONSTRAINT documents_sitesettings_lightbox_interval_check CHECK ((lightbox_interval >= 0)),
     CONSTRAINT documents_sitesettings_markdown_max_mb_check CHECK ((markdown_max_mb >= 0)),
+    CONSTRAINT documents_sitesettings_pdf_max_mb_check CHECK ((pdf_max_mb >= 0)),
     CONSTRAINT documents_sitesettings_storage_limit_check CHECK ((storage_limit >= 0)),
     CONSTRAINT documents_sitesettings_video_max_mb_check CHECK ((video_max_mb >= 0)),
     CONSTRAINT site_settings_singleton CHECK ((id = 1))
@@ -610,7 +612,9 @@ CREATE TABLE public.documents_version (
     restored_from_id uuid,
     search_text text,
     restored_from_number integer,
+    page_count integer,
     CONSTRAINT documents_version_number_check CHECK ((number >= 0)),
+    CONSTRAINT documents_version_page_count_check CHECK ((page_count >= 0)),
     CONSTRAINT documents_version_restored_from_number_check CHECK ((restored_from_number >= 0)),
     CONSTRAINT documents_version_size_check CHECK ((size >= 0))
 );

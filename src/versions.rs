@@ -2,7 +2,7 @@
 
 use axum::{
     extract::{Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
 };
 use chrono::{DateTime, Utc};
@@ -25,7 +25,8 @@ use crate::{
     web::{self, Answer, Error, Id, Ids},
 };
 
-const COLUMNS: &str = "v.number, v.filename, v.sha256, v.size, v.note, v.created_at, v.source, v.created_by_id, v.restored_from_id,
+const COLUMNS: &str =
+    "v.number, v.filename, v.sha256, v.size, v.page_count, v.note, v.created_at, v.source, v.created_by_id, v.restored_from_id,
     v.restored_from_number, coalesce(nullif(u.display_name, ''), u.username) AS author";
 
 /// 一個版本的說明；LEFT JOIN 可能沒有，所以都可以是空的。
@@ -35,6 +36,7 @@ pub struct Optional {
     filename: Option<String>,
     sha256: Option<String>,
     size: Option<i64>,
+    page_count: Option<i32>,
     note: Option<String>,
     created_at: Option<DateTime<Utc>>,
     source: Option<String>,
@@ -48,8 +50,8 @@ impl Optional {
     pub fn payload(&self, app: &App, id: Uuid) -> Option<Value> {
         let created_at = web::local_time(app, self.created_at?);
         Some(json!({
-            "id": id, "number": self.number, "filename": self.filename, "sha256": self.sha256, "size": self.size, "note": self.note,
-            "created_at": created_at, "source": self.source, "created_by": self.created_by_id, "author": self.author,
+            "id": id, "number": self.number, "filename": self.filename, "sha256": self.sha256, "size": self.size,
+            "page_count": self.page_count, "note": self.note, "created_at": created_at, "source": self.source, "created_by": self.created_by_id, "author": self.author,
             "restored_from": self.restored_from_id, "restored_from_number": self.restored_from_number,
         }))
     }
@@ -130,11 +132,15 @@ async fn accept(app: &App, user: &User, form: &UploadForm, file: Option<Upload>)
     let format = match suffix.as_str() {
         ".md" => "md",
         ".html" => "html",
-        _ => return refuse("file", "只接受 .html 或 .md 檔案。"),
+        ".pdf" => "pdf",
+        _ => return refuse("file", "只接受 .md、.html 或 .pdf 檔案。"),
     };
-    if format == "html" {
+    if format != "md" {
         if user.role != Role::Admin {
-            let body = json!({ "detail": "HTML 文件只限管理員上傳。", "html_admin_only": "True" });
+            let body = match format {
+                "pdf" => json!({ "detail": "PDF 文件只限管理員上傳。", "pdf_admin_only": "True" }),
+                _ => json!({ "detail": "HTML 文件只限管理員上傳。", "html_admin_only": "True" }),
+            };
             return Err(axum::response::IntoResponse::into_response((StatusCode::FORBIDDEN, axum::Json(body))).into());
         }
         if user.must_set_up_mfa(&app.pool).await? {
@@ -144,7 +150,7 @@ async fn accept(app: &App, user: &User, form: &UploadForm, file: Option<Upload>)
     let site = Site::current(&app.pool).await?;
     let most = site.document_mb(format);
     if upload.size > most as u64 * 1024 * 1024 {
-        let kind = if format == "md" { "Markdown" } else { "HTML" };
+        let kind = if format == "md" { "Markdown".into() } else { format.to_uppercase() };
         return refuse("file", &format!("{kind} 文件超過上限 {most} MB。"));
     }
     if form.base.is_none() {
@@ -214,8 +220,8 @@ async fn publish(app: &App, db: &mut PgConnection, user: &User, staged: Staged, 
     let (staged, path) = files::work(move || staged.publish(&root, document, id).map(|path| (staged, path)).map_err(Error::from)).await?;
     sqlx::query(
         "INSERT INTO documents_version (id, document_id, number, path, filename, sha256, size, note, created_by_id, source,
-            restored_from_id, restored_from_number, search_text, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, clock_timestamp())",
+            restored_from_id, restored_from_number, search_text, page_count, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, clock_timestamp())",
     )
     .bind(id)
     .bind(document)
@@ -230,6 +236,7 @@ async fn publish(app: &App, db: &mut PgConnection, user: &User, staged: Staged, 
     .bind(new.from.map(|from| from.0))
     .bind(new.from.map(|from| from.1))
     .bind(&staged.search_text)
+    .bind(staged.page_count)
     .execute(&mut *db)
     .await?;
     sqlx::query("UPDATE documents_document SET current_version_id = $2, updated_at = clock_timestamp() WHERE id = $1")
@@ -473,13 +480,22 @@ pub async fn restore(State(app): State<App>, visit: Visit, Ids(document, version
     .fetch_optional(&app.pool)
     .await?;
     let old = old.ok_or(Error::Missing("Version"))?;
+    let known: Option<(String, i32)> = sqlx::query_as(
+        "SELECT search_text, page_count FROM documents_version WHERE id = $1 AND search_text IS NOT NULL AND page_count IS NOT NULL",
+    )
+    .bind(version)
+    .fetch_optional(&app.pool)
+    .await?;
     let (root, path, format, size) = (app.config.documents.clone(), old.path.clone(), old.format.clone(), old.size);
     let staged = files::work(move || {
         let content = files::read_version(&root, document, version, &path)?;
         if content.len() as i64 > size {
             return refuse("file", "檔案超過大小上限。");
         }
-        Staged::from_bytes(&root, &content, &format)
+        match known {
+            Some((text, pages)) if format == "pdf" => Staged::known_pdf(&root, &content, text, pages),
+            _ => Staged::from_bytes(&root, &content, &format),
+        }
     })
     .await?;
     if staged.sha256 != old.sha256 || staged.size != old.size {
@@ -645,15 +661,20 @@ pub async fn reading(State(app): State<App>, Ids(document, version): Ids) -> Ans
     web::ok(json!({ "body": body(&app, document, found).await?.0 }))
 }
 
-/// 下載原始檔案。瀏覽器不會打開它。
-async fn attachment(app: &App, document: Uuid, version: &Stored) -> Answer {
+/// 下載原始檔案，可以只要一部分（PDF 閱讀器只拿要顯示的）。瀏覽器不會打開它。
+async fn attachment(app: &App, visit: &Visit, document: Uuid, version: &Stored) -> Answer {
     if version.path != files::version_path(document, version.id) {
         return Err(Error::NoPage);
     }
-    let mut response = files::send(&app.config.documents.join(&version.path)).await?;
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
-    headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&disposition(&version.filename)).expect("只有 ASCII"));
+    let mut response = files::send_part(&app.config.documents.join(&version.path), &visit.headers, &version.sha256).await?;
+    let is_outside = response.status() == StatusCode::RANGE_NOT_SATISFIABLE;
+    let headers: &mut HeaderMap = response.headers_mut();
+    if is_outside {
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    } else {
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+        headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&disposition(&version.filename)).expect("只有 ASCII"));
+    }
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox; default-src 'none'"));
     Ok(response)
 }
@@ -679,11 +700,11 @@ pub async fn download_current(State(app): State<App>, visit: Visit, Id(document)
     if query.get("version").is_some_and(|asked| !asked.is_empty() && asked != current.to_string()) {
         return Err(conflict("文件已有新版本，請重新載入。"));
     }
-    attachment(&app, document, &Stored::find(&app, document, current).await?).await
+    attachment(&app, &visit, document, &Stored::find(&app, document, current).await?).await
 }
 
-pub async fn download(State(app): State<App>, Ids(document, version): Ids) -> Answer {
-    attachment(&app, document, &Stored::find(&app, document, version).await?).await
+pub async fn download(State(app): State<App>, visit: Visit, Ids(document, version): Ids) -> Answer {
+    attachment(&app, &visit, document, &Stored::find(&app, document, version).await?).await
 }
 
 #[cfg(test)]

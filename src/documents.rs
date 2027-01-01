@@ -74,7 +74,7 @@ pub async fn lock(db: &mut PgConnection, visible: &str, id: Uuid) -> Result<(), 
 const COLUMNS: &str =
     "SELECT d.id, d.title, d.format, d.category_id, c.name AS category_name, d.updated_at, d.presentation, d.gallery_layout,
     d.cover_image_id, i.width AS cover_width, i.height AS cover_height, d.cover_crop, d.html_mode, d.comments_enabled,
-    d.current_version_id, v.number, v.filename, v.sha256, v.size, v.note, v.created_at, v.source, v.created_by_id, v.restored_from_id,
+    d.current_version_id, v.number, v.filename, v.sha256, v.size, v.page_count, v.note, v.created_at, v.source, v.created_by_id, v.restored_from_id,
     v.restored_from_number, coalesce(nullif(u.display_name, ''), u.username) AS author,
     (SELECT coalesce(json_agg(json_build_object('id', t.id, 'name', t.name) ORDER BY t.name, t.id), '[]')
      FROM documents_document_tags dt JOIN documents_tag t ON t.id = dt.tag_id WHERE dt.document_id = d.id) AS tags,
@@ -163,7 +163,9 @@ pub fn push_search(sql: &mut QueryBuilder<Postgres>, terms: &[String]) {
     for term in terms {
         sql.push(" AND (upper(d.title) LIKE upper(").push_bind(like(term));
         sql.push(") OR upper(c.name) LIKE upper(").push_bind(like(term));
-        sql.push(") OR upper(v.search_text) LIKE upper(").push_bind(like(term)).push(") OR ");
+        sql.push(") OR ");
+        push_written(sql, term);
+        sql.push(" OR ");
         push_tagged(sql, term);
         sql.push(" OR ");
         push_noted(sql, term);
@@ -172,6 +174,14 @@ pub fn push_search(sql: &mut QueryBuilder<Postgres>, terms: &[String]) {
              left(coalesce(v.search_text, ''), 120000)) @@ plainto_tsquery('simple'::regconfig, ",
         );
         sql.push_bind(term.clone()).push("))");
+    }
+}
+
+/// 內文裡有這個詞；PDF 另外找底線變成空格的寫法。
+fn push_written(sql: &mut QueryBuilder<Postgres>, term: &str) {
+    sql.push("upper(v.search_text) LIKE upper(").push_bind(like(term)).push(")");
+    for drawn in &text::pdf_spellings(term)[1..] {
+        sql.push(" OR (d.format = 'pdf' AND upper(v.search_text) LIKE upper(").push_bind(like(drawn)).push("))");
     }
 }
 
@@ -197,7 +207,9 @@ pub fn push_relevance(sql: &mut QueryBuilder<Postgres>, terms: &[String]) {
         sql.push("CASE WHEN upper(d.title) LIKE upper(").push_bind(like(term)).push(") THEN 8 ELSE 0 END");
         sql.push(" + CASE WHEN upper(c.name) LIKE upper(").push_bind(like(term)).push(") OR ");
         push_tagged(sql, term);
-        sql.push(" THEN 3 ELSE 0 END + CASE WHEN upper(v.search_text) LIKE upper(").push_bind(like(term)).push(") OR ");
+        sql.push(" THEN 3 ELSE 0 END + CASE WHEN ");
+        push_written(sql, term);
+        sql.push(" OR ");
         push_noted(sql, term);
         sql.push(" THEN 1 ELSE 0 END");
     }
@@ -211,6 +223,7 @@ struct Found {
     category_name: Option<String>,
     body: String,
     presentation: String,
+    current_version_id: Option<Uuid>,
     tags: Vec<String>,
 }
 
@@ -221,8 +234,8 @@ pub async fn matches(pool: &PgPool, ids: &[Uuid], terms: &[String]) -> sqlx::Res
     }
     // 錯題本的內文是每一題的筆記。
     let rows: Vec<Found> = sqlx::query_as(
-        "SELECT d.id, d.title, d.format, c.name AS category_name, d.presentation,
-            CASE WHEN d.presentation = 'mistakes' THEN left(coalesce((SELECT string_agg(m.note, ' ' ORDER BY m.position, m.created_at, m.id)
+        "SELECT d.id, d.title, d.format, c.name AS category_name, d.presentation, d.current_version_id,
+            CASE WHEN d.format = 'pdf' THEN '' WHEN d.presentation = 'mistakes' THEN left(coalesce((SELECT string_agg(m.note, ' ' ORDER BY m.position, m.created_at, m.id)
                     FROM mistakes_mistakeitem m WHERE m.document_id = d.id AND m.deleted_at IS NULL AND m.note <> ''), ''), 200000)
                  ELSE left(coalesce(v.search_text, ''), 200000) END AS body,
             ARRAY(SELECT t.name FROM documents_document_tags dt JOIN documents_tag t ON t.id = dt.tag_id WHERE dt.document_id = d.id) AS tags
@@ -232,12 +245,40 @@ pub async fn matches(pool: &PgPool, ids: &[Uuid], terms: &[String]) -> sqlx::Res
     .bind(ids)
     .fetch_all(pool)
     .await?;
-    let details = |row: Found| {
+    let mut found = HashMap::new();
+    for row in rows {
         let labels = Labels { collection: row.category_name.as_deref().unwrap_or(""), tags: &row.tags };
-        let format = if row.presentation == "mistakes" { "text" } else { &row.format };
-        (row.id, text::match_details(terms, &row.title, labels, &row.body, format))
-    };
-    Ok(rows.into_iter().map(details).collect())
+        let details = if row.format == "pdf" {
+            // 符合處可能在第 2,000 頁，所以要整份文字，有好幾百萬字；一次只處理一份。
+            let body = whole_text(pool, row.current_version_id).await?;
+            tokio::task::block_in_place(|| text::pdf_details(terms, &row.title, labels, &body))
+        } else {
+            let format = if row.presentation == "mistakes" { "text" } else { &row.format };
+            text::match_details(terms, &row.title, labels, &row.body, format)
+        };
+        found.insert(row.id, details);
+    }
+    Ok(found)
+}
+
+async fn whole_text(pool: &PgPool, version: Option<Uuid>) -> sqlx::Result<String> {
+    let sql = "SELECT coalesce(search_text, '') FROM documents_version WHERE id = $1";
+    Ok(sqlx::query_scalar(sql).bind(version).fetch_optional(pool).await?.unwrap_or_default())
+}
+
+/// 一份 PDF 裡符合搜尋的每一頁；搜尋結果只顯示最符合的。
+pub async fn matching_pages(State(app): State<App>, visit: Visit, Id(id): Id) -> Answer {
+    let (pool, query) = (&app.pool, visit.query());
+    let visible = visible_to(pool, &*visit.member()?).await?;
+    let sql = format!(
+        "SELECT d.current_version_id FROM documents_document d WHERE d.id = $1 AND d.format = 'pdf' AND NOT d.is_trashed AND {visible}"
+    );
+    let found: Option<Option<Uuid>> = sqlx::query_scalar(AssertSqlSafe(sql)).bind(id).fetch_optional(pool).await?;
+    let version = found.ok_or(Error::Missing("Document"))?;
+    let keywords = input::alone(query.text("q"), |f, name| f.text(name, Text { most: 240, ..Text::required() }))?;
+    let page = input::page(&query, 1_000_000)?;
+    let body = whole_text(pool, version).await?;
+    web::ok(tokio::task::block_in_place(|| text::pdf_pages(&body, &text::terms_of(&keywords), page as usize)))
 }
 
 pub fn no_match() -> Value {
@@ -337,7 +378,7 @@ async fn list(app: &App, visit: &Visit) -> Answer {
     let filter = Filter {
         visible: visible_to(pool, &user).await?,
         categories,
-        format: given("file_format").map(|value| choose(value, &["html", "md"])).transpose()?,
+        format: given("file_format").map(|value| choose(value, &["html", "md", "pdf"])).transpose()?,
         tag: given("tag").map(id).transpose()?,
         visibility: given("visibility").map(|value| choose(value, &["public", "private", "lagging"])).transpose()?,
         favorite_of: matches!(filters.get("favorite"), Some("1" | "true")).then_some(user.id),
@@ -458,6 +499,15 @@ async fn detail(app: &App, visit: &Visit, id: Uuid, with_state: bool) -> Answer 
     body["preview_available"] = json!(can_run(app, &visit.headers, &site, &row.format, &row.html_mode));
     body["html_run_site_enabled"] = json!(site.html_run_enabled);
     body["comments_site_enabled"] = json!(comments.unwrap_or(false));
+    // 沒有文字的 PDF（掃描檔）搜尋不到內容。
+    let is_blank: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM documents_document d JOIN documents_version v ON v.id = d.current_version_id
+         WHERE d.id = $1 AND d.format = 'pdf' AND v.search_text = '')",
+    )
+    .bind(id)
+    .fetch_one(&app.pool)
+    .await?;
+    body["has_text"] = json!(!is_blank);
     body["clipped"] = json!(clipper::source_of(&mut *app.pool.acquire().await?, id).await?);
     web::ok(body)
 }

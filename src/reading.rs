@@ -83,6 +83,7 @@ struct Row {
     public: bool,
     sample: Option<String>,
     text_length: Option<i64>,
+    page_count: Option<i32>,
     presentation: String,
 }
 
@@ -119,7 +120,7 @@ pub async fn articles(State(app): State<App>, visit: Visit) -> Answer {
 
     let mut sql = QueryBuilder::new(
         "SELECT d.id, d.title, d.format, d.updated_at, d.category_id, left(v.search_text, 2000) AS sample,
-            length(v.search_text)::bigint AS text_length, d.presentation,
+            length(v.search_text)::bigint AS text_length, v.page_count, d.presentation,
             EXISTS (SELECT 1 FROM documents_articlepublication p WHERE p.document_id = d.id) AS public",
     );
     filter(&mut sql);
@@ -136,10 +137,12 @@ pub async fn articles(State(app): State<App>, visit: Visit) -> Answer {
     let mut cards: Vec<Value> = Vec::new();
     for row in &rows {
         let sample = row.sample.as_deref().unwrap_or("");
+        // PDF 是用來查的，不是從頭讀完，頁數比閱讀時間有用。
+        let minutes = (row.format != "pdf").then(|| text::reading_minutes(sample, row.text_length.unwrap_or(0)));
         let mut card = json!({
             "document_id": row.id, "title": row.title, "format": row.format, "updated_at": web::time(row.updated_at),
             "excerpt": text::summarise(sample, &row.title, &row.format),
-            "reading_minutes": text::reading_minutes(sample, row.text_length.unwrap_or(0)),
+            "reading_minutes": minutes, "page_count": row.page_count,
             "collection": collections.one(row.category_id), "path": collections.path(row.category_id), "public": row.public,
         });
         if !terms.is_empty() {
@@ -162,6 +165,7 @@ struct Document {
     gallery_layout: String,
     html_mode: String,
     public: bool,
+    page_count: Option<i32>,
     #[sqlx(flatten)]
     version: Stored,
 }
@@ -172,7 +176,7 @@ pub async fn article(State(app): State<App>, visit: Visit, Id(id): Id) -> Answer
     let found: Option<Document> = sqlx::query_as(
         "SELECT d.title, d.updated_at, d.category_id, d.presentation, d.gallery_layout, d.html_mode,
             EXISTS (SELECT 1 FROM documents_articlepublication p WHERE p.document_id = d.id) AS public,
-            v.id, v.number, v.path, v.filename, v.sha256, v.size, d.format
+            v.page_count, v.id, v.number, v.path, v.filename, v.sha256, v.size, d.format
          FROM documents_document d JOIN documents_version v ON v.id = d.current_version_id WHERE d.id = $1",
     )
     .bind(id)
@@ -180,7 +184,9 @@ pub async fn article(State(app): State<App>, visit: Visit, Id(id): Id) -> Answer
     .await?;
     let document = found.ok_or(Error::NoPage)?;
     let (version, number, format) = (document.version.id, document.version.number, document.version.format.clone());
-    let (body, search_text) = versions::body(&app, id, document.version).await?;
+    // PDF 沒有內文：畫面自己分段載入檔案。
+    let is_pdf = format == "pdf";
+    let (body, search_text) = if is_pdf { Default::default() } else { versions::body(&app, id, document.version).await? };
     let (mut sizes, mut linked) = (Map::new(), Vec::new());
     if format == "md" {
         let images: Vec<(Uuid, i32, i32)> = sqlx::query_as(
@@ -199,7 +205,8 @@ pub async fn article(State(app): State<App>, visit: Visit, Id(id): Id) -> Answer
     let sample: String = search_text.chars().take(SAMPLE_LENGTH).collect();
     web::ok(json!({
         "title": document.title, "format": format, "body": body, "updated_at": web::time(document.updated_at), "version_number": number,
-        "reading_minutes": text::reading_minutes(&sample, search_text.chars().count() as i64),
+        "reading_minutes": (!is_pdf).then(|| text::reading_minutes(&sample, search_text.chars().count() as i64)),
+        "page_count": document.page_count, "version_id": version,
         "collection": collections.one(document.category_id), "path": collections.path(document.category_id), "public": document.public,
         "siblings": [], "image_sizes": sizes, "presentation": document.presentation, "gallery_layout": document.gallery_layout,
         "linked_documents": linked, "interactive": documents::can_run(&app, &visit.headers, &site, &format, &document.html_mode),

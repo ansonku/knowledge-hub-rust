@@ -50,6 +50,7 @@ mod notices;
 mod oauth;
 mod pages;
 mod passwords;
+mod pdf;
 mod people;
 mod photo_dates;
 mod pictures;
@@ -57,6 +58,7 @@ mod preview;
 mod publication;
 mod publishing;
 mod quota;
+mod ranges;
 mod reading;
 mod reading_copy;
 mod registering;
@@ -232,6 +234,7 @@ pub fn routes(app: App) -> Router {
         .route("/api/documents/{id}/favorite/", put(documents::favorite).delete(documents::favorite))
         .route("/api/documents/{id}/view/", post(documents::record_view))
         .route("/api/documents/{id}/activity/", get(documents::document_activity))
+        .route("/api/documents/{id}/pages/", get(documents::matching_pages))
         .route("/api/documents/{id}/download/", get(versions::download_current))
         .route("/api/documents/{id}/markdown/", get(versions::edit_page).post(versions::edit))
         .route("/api/documents/{id}/versions/", get(versions::history).post(versions::upload))

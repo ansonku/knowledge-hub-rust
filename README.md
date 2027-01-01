@@ -8,7 +8,7 @@ Knowledge Hub 後端的 Rust 版（Axum、SQLx），目的是和 Django 版比�
 
 ## 啟動
 
-需要 km 的開發站正在執行。
+需要 km 的開發站正在執行，主機要有 `pdftotext`（Debian、Ubuntu 的套件是 `poppler-utils` 和 `poppler-data`），上傳 PDF 時用來抽出文字。
 
 ```bash
 scripts/copy-dev-data.sh    # 建立自己的資料庫，並複製開發站的資料（只讀取開發站）
@@ -71,7 +71,7 @@ python3 contract-tests/compare.py           # 同一個請求的回應和 Django
 python3 contract-tests/coverage.py          # 完成了多少端點，加 --missing 列出還缺的
 contract-tests/run.sh                       # 公開文章的共用測試
 contract-tests/accounts.sh                  # 登入、權限、雙因素驗證、成員管理：同一套操作的結果和 Django 相同
-contract-tests/documents.sh                 # 文件、版本、集合、標籤、回收桶、發布：讀取每一份文件，並在兩份複製的資料上做同一套操作
+contract-tests/documents.sh                 # 文件（包括 PDF）、版本、集合、標籤、回收桶、發布：讀取每一份文件，並在兩份複製的資料上做同一套操作
 contract-tests/media.sh                     # 圖片、影片、HTML 預覽：各種格式、壞掉的檔案、權限、清理，並比對每一張圖片的像素（需要 Python 的 Pillow）
 contract-tests/html.sh                      # HTML 閱讀版：隨機樣本的過濾結果和 Django 相同
 contract-tests/setup.sh                     # 首次設定：在兩個暫時的空資料庫比對
@@ -120,7 +120,7 @@ km-rust check-document-storage [--quarantine]        # 比對資料庫和實際�
 
 - [x] 1. 公開站：文章、搜尋、集合、精選、熱門、瀏覽計數、`/articles/` 入口頁
 - [x] 2. 登入、session、CSRF、權限、雙因素驗證、成員管理、首次設定
-- [x] 3. 文件、版本、集合與標籤、回收桶、會員閱讀、發布管理
+- [x] 3. 文件（Markdown、HTML、PDF）、版本、集合與標籤、回收桶、會員閱讀、發布管理
 - [x] 4. 圖片、影片、HTML 預覽
 - [x] 5. 留言、錯題本、連結本、AI 工具連線（OAuth、MCP）、網頁剪藏
 - [x] 6. 網站設定、管理中心、Telegram、備份與還原
