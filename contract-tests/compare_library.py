@@ -10,7 +10,7 @@ from browser import Browser
 DJANGO, RUST = os.environ.get("REFERENCE_URL", "http://127.0.0.1:18092"), os.environ.get("BASE_URL", "http://127.0.0.1:18091")
 WORD, ZERO = "Rust-test-7391", "00000000-0000-0000-0000-000000000000"
 NAMES = ["content-type", "cache-control", "content-disposition", "content-length", "content-security-policy", "x-content-type-options",
-         "referrer-policy", "cross-origin-resource-policy", "vary", "location"]
+         "referrer-policy", "cross-origin-resource-policy", "vary", "location", "accept-ranges", "etag", "content-range"]
 
 
 def signed_in(name):
@@ -90,11 +90,17 @@ def cases():
                 for version in fetch(one + "versions/").get("results", []):
                     this = f"{one}versions/{version['id']}/"
                     yield from ((who, "GET", this + path) for path in ("", "download/", "reading/"))
+    # 真的規格書有幾千頁：片段、頁碼和完整的頁數列表。
+    for row in [row for row in documents if row["format"] == "pdf"]:
+        for word in ("reset", "clock reset", "power on reset", "register bit", "read_only", "a", "%", "0", "x y z", "不存在的詞"):
+            query = urllib.parse.urlencode({"q": word})
+            yield "rt-viewer", "GET", f"/api/documents/?{query}&file_format=pdf"
+            yield from (("rt-viewer", "GET", f"/api/documents/{row['id']}/pages/?{query}&page={page}") for page in (1, 2, 50, 9999))
     lists = [{"page": n} for n in (1, 2, 4, 99, 0, "x", "", "1_0", "1000001", "9" * 40, "9" * 1001)]
     lists += [{"ordering": o} for o in ("updated_at", "title", "-title", "relevance", "bad", "")]
     lists += [{"category": c["id"]} for c in categories] + [{"category": c["id"], "category_scope": "direct"} for c in categories[:4]]
     lists += [{"category": c} for c in ("uncategorized", "x", ZERO)] + [{"category": ZERO, "category_scope": "x"}]
-    lists += [{"tag": t["id"]} for t in tags] + [{"tag": "x"}, {"file_format": "html"}, {"file_format": "md"}, {"file_format": "x"}]
+    lists += [{"tag": t["id"]} for t in tags] + [{"tag": "x"}, {"file_format": "html"}, {"file_format": "md"}, {"file_format": "pdf"}, {"file_format": "x"}]
     lists += [{"visibility": v} for v in ("public", "private", "lagging", "x")] + [{"favorite": "1"}, {"favorite": "0"}]
     words = {row["title"][:3].strip() for row in documents[::3]} | {row["title"].split()[0] for row in documents[::4]} | {c["name"] for c in categories[:5]}
     words |= {t["name"] for t in tags[:5]} | {"%", "_", "\\", "(", "a", "THE", "channel 0", "設定 步驟", "**", "```", "不存在的詞", "\0", " ", "x" * 241, "'", "a & b", "!"}

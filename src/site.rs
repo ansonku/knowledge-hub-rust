@@ -48,6 +48,7 @@ pub struct Site {
     pub require_admin_mfa: bool,
     markdown_max_mb: Option<i16>,
     html_max_mb: Option<i16>,
+    pdf_max_mb: Option<i16>,
     image_max_mb: Option<i16>,
     video_max_mb: Option<i16>,
     pub storage_limit: Option<i64>,
@@ -80,6 +81,7 @@ impl Default for Site {
             require_admin_mfa: false,
             markdown_max_mb: None,
             html_max_mb: None,
+            pdf_max_mb: None,
             image_max_mb: None,
             video_max_mb: None,
             storage_limit: None,
@@ -137,7 +139,8 @@ impl Site {
                 notice_updated_at = $10, lightbox_effect = $11, lightbox_speed = $12, lightbox_backdrop = $13,
                 lightbox_reduced_motion = $14, lightbox_interval = $15, gallery_layout = $16, member_download = $17,
                 cover_ratio = $18, content_kind = $19, home_eyebrow = $20, home_eyebrow_hidden = $21, markdown_max_mb = $22,
-                html_max_mb = $23, image_max_mb = $24, video_max_mb = $25, storage_limit = $26 WHERE id = 1",
+                html_max_mb = $23, image_max_mb = $24, video_max_mb = $25, storage_limit = $26,
+                pdf_max_mb = $27 WHERE id = 1",
         )
         .bind(user.id)
         .bind(&self.name)
@@ -165,6 +168,7 @@ impl Site {
         .bind(self.image_max_mb)
         .bind(self.video_max_mb)
         .bind(self.storage_limit)
+        .bind(self.pdf_max_mb)
         .execute(db)
         .await?;
         Ok(())
@@ -175,6 +179,7 @@ impl Site {
         match kind {
             "markdown" => &mut self.markdown_max_mb,
             "html" => &mut self.html_max_mb,
+            "pdf" => &mut self.pdf_max_mb,
             "image" => &mut self.image_max_mb,
             _ => &mut self.video_max_mb,
         }
@@ -182,7 +187,11 @@ impl Site {
 
     /// 一份文件最多幾 MB。
     pub fn document_mb(&self, format: &str) -> i64 {
-        let chosen = if format == "html" { self.html_max_mb } else { self.markdown_max_mb };
+        let chosen = match format {
+            "html" => self.html_max_mb,
+            "pdf" => self.pdf_max_mb,
+            _ => self.markdown_max_mb,
+        };
         chosen.filter(|&mb| mb != 0).map_or(50, i64::from)
     }
 
@@ -199,6 +208,7 @@ impl Site {
         let bytes = |mb: Option<i16>, default: i64| mb.filter(|&mb| mb != 0).map_or(default, i64::from) * 1024 * 1024;
         json!({
             "markdown_bytes": bytes(self.markdown_max_mb, 50), "html_bytes": bytes(self.html_max_mb, 50),
+            "pdf_bytes": bytes(self.pdf_max_mb, 50),
             "image_bytes": self.image_mb() * 1024 * 1024, "video_bytes": self.video_mb() * 1024 * 1024, "batch": max_batch,
         })
     }

@@ -7,14 +7,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use axum::{body::Body, http::header, response::Response};
+use axum::{
+    body::Body,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::Response,
+};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
-use crate::{App, django, markup, text, web::Error};
+use crate::{
+    App, django, markup, pdf,
+    ranges::{self, Part},
+    text,
+    web::Error,
+};
 
 /// 任何一種文件都不能比這個大。
 pub const LARGEST: u64 = 100 * 1024 * 1024;
@@ -44,8 +54,11 @@ pub struct Staged {
     pub file: NamedTempFile,
     pub sha256: String,
     pub size: i64,
+    /// PDF 沒有內文，是空的。
     pub text: String,
     pub search_text: String,
+    /// 只有 PDF 有。
+    pub page_count: Option<i32>,
 }
 
 /// 檔名和副檔名（包含點）。點在開頭或結尾時沒有副檔名。
@@ -83,6 +96,9 @@ pub async fn work<T: Send + 'static>(job: impl FnOnce() -> Result<T, Error> + Se
 
 impl Staged {
     pub fn from_upload(upload: Upload, format: &str) -> Result<Staged, Error> {
+        if format == "pdf" {
+            return Staged::from_pdf(upload, pdf::extract);
+        }
         let refuse = |text: &str| Err(Error::Invalid(json!({ "file": text })));
         let mut content = Vec::with_capacity(upload.size as usize);
         File::open(upload.file.path())?.read_to_end(&mut content)?;
@@ -94,7 +110,27 @@ impl Staged {
         }
         upload.file.as_file().sync_all()?;
         let search_text = searchable(&text, format);
-        Ok(Staged { file: upload.file, sha256, size, text, search_text })
+        Ok(Staged { file: upload.file, sha256, size, text, search_text, page_count: None })
+    }
+
+    /// `read` 給出文字和頁數。
+    fn from_pdf(upload: Upload, read: impl FnOnce(&Path) -> Result<(String, i32), Error>) -> Result<Staged, Error> {
+        let content = fs::read(upload.file.path())?;
+        if content.is_empty() {
+            return Err(Error::Invalid(json!({ "file": "檔案不得為空。" })));
+        }
+        let (sha256, size) = (django::hex(&Sha256::digest(&content)), content.len() as i64);
+        drop(content);
+        upload.file.as_file().sync_all()?;
+        let (search_text, pages) = read(upload.file.path())?;
+        Ok(Staged { file: upload.file, sha256, size, text: String::new(), search_text, page_count: Some(pages) })
+    }
+
+    /// 之前讀過的 PDF：內容相同，文字和頁數也就相同。
+    pub fn known_pdf(root: &Path, content: &[u8], search_text: String, pages: i32) -> Result<Staged, Error> {
+        let mut file = temporary(root)?;
+        file.write_all(content)?;
+        Staged::from_pdf(Upload { name: String::new(), size: content.len() as u64, file }, |_| Ok((search_text, pages)))
     }
 
     pub fn from_bytes(root: &Path, content: &[u8], format: &str) -> Result<Staged, Error> {
@@ -141,16 +177,51 @@ pub fn checked_text(root: &Path, document: Uuid, version: Uuid, recorded: &str, 
     Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).replace('\0', "\u{fffd}"))
 }
 
+async fn open(path: &Path) -> Result<tokio::fs::File, Error> {
+    match tokio::fs::File::open(path).await {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(Error::NoPage),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// 邊讀邊送出一個檔案；標頭由呼叫的人補上。檔案不見時當成沒有這個網址。
 pub async fn send(path: &Path) -> Result<Response, Error> {
-    let file = match tokio::fs::File::open(path).await {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Error::NoPage),
-        Err(error) => return Err(error.into()),
-    };
+    let file = open(path).await?;
     let size = file.metadata().await?.len();
     let mut response = Response::new(Body::from_stream(ReaderStream::with_capacity(file, 64 * 1024)));
     response.headers_mut().insert(header::CONTENT_LENGTH, size.into());
+    Ok(response)
+}
+
+/// 同上，請求只要一部分時只送那一部分。`sha256` 是內容的雜湊值，用來確認瀏覽器手上的是同一份。
+pub async fn send_part(path: &Path, request: &HeaderMap, sha256: &str) -> Result<Response, Error> {
+    let tag = format!("\"{sha256}\"");
+    let header = |name| request.get(name).and_then(|value: &HeaderValue| value.to_str().ok());
+    let mut file = open(path).await?;
+    let size = file.metadata().await?.len();
+    let part = match header(header::RANGE) {
+        Some(range) if header(header::IF_RANGE).is_none_or(|held| held == tag) => ranges::wanted(range, size),
+        _ => Part::Whole,
+    };
+    let (status, length, range) = match part {
+        Part::Whole => (StatusCode::OK, size, None),
+        Part::Outside => (StatusCode::RANGE_NOT_SATISFIABLE, 0, Some(format!("bytes */{size}"))),
+        Part::Bytes(first, last) => {
+            file.seek(io::SeekFrom::Start(first)).await?;
+            (StatusCode::PARTIAL_CONTENT, last - first + 1, Some(format!("bytes {first}-{last}/{size}")))
+        }
+    };
+    let mut response = Response::new(Body::from_stream(ReaderStream::with_capacity(file.take(length), 64 * 1024)));
+    *response.status_mut() = status;
+    let text = |value: String| HeaderValue::from_str(&value).map_err(|_| Error::Broken("標頭只能有 ASCII"));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_LENGTH, length.into());
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(header::ETAG, text(tag)?);
+    if let Some(range) = range {
+        headers.insert(header::CONTENT_RANGE, text(range)?);
+    }
     Ok(response)
 }
 

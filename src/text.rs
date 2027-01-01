@@ -118,8 +118,8 @@ pub struct Labels<'a> {
     pub tags: &'a [String],
 }
 
-/// 搜尋結果符合了哪些欄位，以及內文片段。只能傳入這位讀者看得到的文字。
-pub fn match_details(terms: &[String], title: &str, labels: Labels, body: &str, format: &str) -> Value {
+/// 內文以外符合的欄位。
+fn labelled(terms: &[String], title: &str, labels: Labels) -> Vec<&'static str> {
     let contains = |value: &str, term: &String| fold(value).contains(&fold(term));
     let mut fields = Vec::new();
     if terms.iter().any(|term| contains(title, term)) {
@@ -131,11 +131,17 @@ pub fn match_details(terms: &[String], title: &str, labels: Labels, body: &str, 
     if terms.iter().any(|term| labels.tags.iter().any(|tag| contains(tag, term))) {
         fields.push("tags");
     }
+    fields
+}
+
+/// 搜尋結果符合了哪些欄位，以及內文片段。只能傳入這位讀者看得到的文字。
+pub fn match_details(terms: &[String], title: &str, labels: Labels, body: &str, format: &str) -> Value {
+    let mut fields = labelled(terms, title, labels);
     let text = if format == "md" { normalize(&clean(body, &SNIPPET_NOISE)) } else { normalize(body) };
     let text = without_title(text, title);
     let folded = fold(&text);
     let present: Vec<&String> = terms.iter().filter(|term| folded.contains(&fold(term))).collect();
-    let pieces = snippets(&text, &present);
+    let pieces = snippets(&text, &present, SNIPPET_COUNT);
     if !pieces.is_empty() {
         fields.push("body");
     }
@@ -143,7 +149,7 @@ pub fn match_details(terms: &[String], title: &str, labels: Labels, body: &str, 
 }
 
 /// 符合處前後的文字，最多兩段、每段約 80 字，被截斷的一端加上「…」。
-fn snippets(text: &str, terms: &[&String]) -> Vec<String> {
+fn snippets(text: &str, terms: &[&String], count: usize) -> Vec<String> {
     if text.is_empty() || terms.is_empty() {
         return Vec::new();
     }
@@ -174,23 +180,13 @@ fn snippets(text: &str, terms: &[&String]) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut windows: Vec<(usize, usize)> = Vec::new();
     for at in order {
-        if windows.len() == SNIPPET_COUNT {
+        if windows.len() == count {
             break;
         }
         if windows.iter().any(|&(start, end)| start <= at && at < end + SNIPPET_WIDTH / 3) {
             continue;
         }
-        let end = chars.len().min(at.saturating_sub(SNIPPET_WIDTH / 3) + SNIPPET_WIDTH);
-        let mut start = end.saturating_sub(SNIPPET_WIDTH);
-        // 不要從英文單字的中間切開。
-        if start > 0
-            && chars[start - 1].is_ascii_alphanumeric()
-            && start < at
-            && let Some(space) = chars[start..at].iter().position(|&c| c == ' ')
-        {
-            start += space + 1;
-        }
-        windows.push((start, end));
+        windows.push(window(&chars, at));
     }
     windows.sort_unstable();
     let mut merged: Vec<(usize, usize)> = Vec::new();
@@ -200,13 +196,166 @@ fn snippets(text: &str, terms: &[&String]) -> Vec<String> {
             _ => merged.push((start, end)),
         }
     }
-    merged
-        .into_iter()
-        .map(|(start, end)| {
-            let piece: String = chars[start..end].iter().collect();
-            format!("{}{}{}", if start > 0 { "…" } else { "" }, piece.trim_matches(is_space), if end < chars.len() { "…" } else { "" })
+    merged.into_iter().map(|place| piece(&chars, place)).collect()
+}
+
+/// 符合處前後大約 80 字的範圍。
+fn window(chars: &[char], at: usize) -> (usize, usize) {
+    let end = chars.len().min(at.saturating_sub(SNIPPET_WIDTH / 3) + SNIPPET_WIDTH);
+    let mut start = end.saturating_sub(SNIPPET_WIDTH);
+    // 不要從英文單字的中間切開。
+    if start > 0
+        && chars[start - 1].is_ascii_alphanumeric()
+        && start < at
+        && let Some(space) = chars[start..at].iter().position(|&c| c == ' ')
+    {
+        start += space + 1;
+    }
+    (start, end)
+}
+
+fn piece(chars: &[char], (start, end): (usize, usize)) -> String {
+    let piece: String = chars[start..end].iter().collect();
+    format!("{}{}{}", if start > 0 { "…" } else { "" }, piece.trim_matches(is_space), if end < chars.len() { "…" } else { "" })
+}
+
+// ---- PDF：以頁為單位 -----------------------------------------------------------------------
+
+/// 搜尋結果「展開全部」時一次列出幾頁。
+const PAGES_SHOWN: usize = 20;
+/// 目錄頁：標題和頁碼之間用一排點連起來，有好幾行。
+static DOT_LEADER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?:\. ?){5}").expect("固定的規則"));
+const CONTENTS_ENTRIES: usize = 5;
+
+/// 一個詞在 PDF 的文字裡可能的寫法。有些規格書的底線是畫上去的線，頁面上的 REG_A_LOCK 抽出來是「REG A LOCK」。
+pub fn pdf_spellings(term: &str) -> Vec<String> {
+    let mut drawn = String::new();
+    for c in term.chars() {
+        match c {
+            '_' if drawn.ends_with(' ') => {}
+            '_' => drawn.push(' '),
+            _ => drawn.push(c),
+        }
+    }
+    if drawn == term || drawn.trim_matches(is_space).is_empty() { vec![term.into()] } else { vec![term.into(), drawn] }
+}
+
+fn pdf_words(terms: &[String]) -> Vec<regex::Regex> {
+    let any = |term: &String| pdf_spellings(term).iter().map(|one| regex::escape(one)).collect::<Vec<_>>().join("|");
+    terms.iter().filter_map(|term| regex::Regex::new(&format!("(?i){}", any(term))).ok()).collect()
+}
+
+/// 有符合的一頁。
+struct Page<'a> {
+    number: usize,
+    text: &'a str,
+    /// 有哪些詞（第幾個）。
+    words: Vec<usize>,
+}
+
+/// 至少有一個詞的每一頁，照檔案的順序。
+fn pages_with_any<'a>(text: &'a str, words: &[regex::Regex]) -> Vec<Page<'a>> {
+    let found = |(at, text): (usize, &'a str)| {
+        let words: Vec<usize> = (0..words.len()).filter(|&word| words[word].is_match(text)).collect();
+        (!words.is_empty()).then_some(Page { number: at + 1, text, words })
+    };
+    text.split(crate::pdf::PAGE_BREAK).enumerate().filter_map(found).collect()
+}
+
+/// 每個詞都有的頁才算。整份都沒有的詞（在標題或標籤裡）不算。
+fn with_all<'p, 'a>(pages: &'p [Page<'a>]) -> Vec<&'p Page<'a>> {
+    let present: std::collections::BTreeSet<usize> = pages.iter().flat_map(|page| page.words.iter().copied()).collect();
+    pages.iter().filter(|page| page.words.len() == present.len()).collect()
+}
+
+/// 一頁裡最多個不同的詞靠在一起的地方：（幾個詞，從第幾個字開始）。
+fn closest(page: &str, words: &[regex::Regex]) -> (usize, usize) {
+    let mut found: Vec<(usize, usize)> =
+        words.iter().enumerate().flat_map(|(index, word)| word.find_iter(page).map(move |hit| (hit.start(), index))).collect();
+    found.sort_unstable();
+    // 由位元組換算成第幾個字。
+    let (mut byte, mut index) = (0, 0);
+    for (at, _) in &mut found {
+        index += page[byte..*at].chars().count();
+        byte = *at;
+        *at = index;
+    }
+    let (mut best, mut first) = ((0, 0), 0);
+    for last in 0..found.len() {
+        while found[last].0 - found[first].0 > SNIPPET_WIDTH * 2 / 3 {
+            first += 1;
+        }
+        let together = (0..words.len()).filter(|&word| found[first..=last].iter().any(|hit| hit.1 == word)).count();
+        if together > best.0 {
+            best = (together, found[first].0);
+        }
+    }
+    best
+}
+
+fn piece_at(page: &str, at: usize) -> String {
+    let chars: Vec<char> = page.chars().collect();
+    piece(&chars, window(&chars, at))
+}
+
+/// 每個詞都有的頁，一次一部分；每頁附上詞靠得最近的那一段。
+pub fn pdf_pages(text: &str, terms: &[String], page: usize) -> Value {
+    let words = pdf_words(terms);
+    let pages = pages_with_any(text, &words);
+    let found = with_all(&pages);
+    let shown = found.iter().skip((page - 1) * PAGES_SHOWN).take(PAGES_SHOWN);
+    json!({
+        "count": found.len(), "page": page, "page_size": PAGES_SHOWN,
+        "results": shown.map(|page| json!({ "page": page.number, "snippet": piece_at(page.text, closest(page.text, &words).1) })).collect::<Vec<_>>(),
+    })
+}
+
+/// PDF 的 `match_details`：另外有每個片段在第幾頁，和總共幾頁符合。
+///
+/// 最符合的頁在前：詞最多、靠得最近；接著是還沒出現的詞最多的頁。其他都一樣時前面的頁優先，目錄排在最後。
+pub fn pdf_details(terms: &[String], title: &str, labels: Labels, body: &str) -> Value {
+    let words = pdf_words(terms);
+    let mut pages = pages_with_any(body, &words);
+    let total = with_all(&pages).len();
+    // 只有一個詞時不需要找靠得最近的地方。
+    let mut ranks: Vec<(bool, usize, Option<usize>)> = pages
+        .iter()
+        .map(|page| {
+            let (together, place) = if page.words.len() > 1 { closest(page.text, &words) } else { (1, 0) };
+            let is_contents = DOT_LEADER.find_iter(page.text).count() >= CONTENTS_ENTRIES;
+            (!is_contents, together, (page.words.len() > 1).then_some(place))
         })
-        .collect()
+        .collect();
+    let mut missing: Vec<usize> = (0..words.len()).collect();
+    let mut chosen = Vec::new();
+    while chosen.len() < SNIPPET_COUNT {
+        let rank = |&at: &usize| {
+            let page = &pages[at];
+            let news = page.words.iter().filter(|word| missing.contains(word)).count();
+            (news, page.words.len(), ranks[at].0, ranks[at].1, std::cmp::Reverse(page.number))
+        };
+        let Some(best) = (0..pages.len()).max_by_key(rank) else { break };
+        let page = pages.remove(best);
+        missing.retain(|word| !page.words.contains(word));
+        chosen.push((page, ranks.remove(best)));
+    }
+    let spellings: Vec<String> = terms.iter().flat_map(|term| pdf_spellings(term)).collect();
+    let spellings: Vec<&String> = spellings.iter().collect();
+    let (mut pieces, mut numbers) = (Vec::new(), Vec::new());
+    for (page, (_, together, place)) in &chosen {
+        let texts = match place {
+            Some(place) if *together == page.words.len() || chosen.len() > 1 => vec![piece_at(page.text, *place)],
+            // 只有一頁符合時，可以顯示這一頁的兩段。
+            _ => snippets(page.text, &spellings, if chosen.len() == 1 { SNIPPET_COUNT } else { 1 }),
+        };
+        numbers.extend(texts.iter().map(|_| page.number));
+        pieces.extend(texts);
+    }
+    let mut fields = labelled(terms, title, labels);
+    if !pieces.is_empty() {
+        fields.push("body");
+    }
+    json!({ "fields": fields, "snippets": pieces, "pages": numbers, "page_total": total })
 }
 
 #[cfg(test)]
@@ -237,5 +386,27 @@ mod tests {
         let details = match_details(&[String::from("a.c")], "", Labels::default(), "abc a.c", "text");
         assert_eq!(details["snippets"][0], "abc a.c");
         assert_eq!(match_details(&[String::from("(")], "", Labels::default(), "abc", "text")["fields"], json!([]));
+    }
+
+    fn words(text: &str) -> Vec<String> {
+        text.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn pdf_results_name_their_pages() {
+        let text = "Contents . . . . . . . . . . . . . . . . . . . . . . . . . . watchdog reset\u{c}watchdog\u{c}the watchdog reset\u{c}REG A LOCK";
+        let details = pdf_details(&words("watchdog reset"), "", Labels::default(), text);
+        assert_eq!((&details["pages"], &details["page_total"]), (&json!([3, 1]), &json!(2)));
+        let drawn = pdf_details(&words("reg_a_lock"), "", Labels::default(), text);
+        assert_eq!((&drawn["pages"], &drawn["snippets"]), (&json!([4]), &json!(["REG A LOCK"])));
+        assert_eq!(pdf_pages(text, &words("watchdog nowhere"), 1)["count"], 3);
+        assert_eq!(pdf_pages(text, &words("nowhere"), 1)["count"], 0);
+    }
+
+    #[test]
+    fn underscores_may_be_drawn_lines() {
+        assert_eq!(pdf_spellings("A__B_"), ["A__B_", "A B "]);
+        assert_eq!(pdf_spellings("_"), ["_"]);
+        assert_eq!(pdf_spellings("plain"), ["plain"]);
     }
 }

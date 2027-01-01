@@ -7,8 +7,9 @@ COPY . .
 RUN touch src/main.rs && cargo build --release --locked && cp target/release/km-rust /km-rust
 
 FROM debian:trixie-slim
+# poppler 抽出 PDF 文件的文字；poppler-data 是中日韓文字的對照表。
 # pg_dump 和 psql 給備份使用，主要版本要和 postgres:17 相同。
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates postgresql-client-17 && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates postgresql-client-17 poppler-utils poppler-data && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 2101 media && useradd --system --uid 999 --gid media hub \
     && install -d -m 0700 -o hub /tmp/hub-mail /var/lib/knowledge-hub/documents /var/lib/knowledge-hub/state \
         /srv/deploy /srv/deploy/documents /srv/deploy/backups /srv/deploy/backups/site /srv/deploy/state
