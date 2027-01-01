@@ -298,12 +298,24 @@ async fn link_counts(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<HashMap<Uuid, 
     Ok(sqlx::query_as::<_, (Uuid, i64)>(sql).bind(ids).fetch_all(pool).await?.into_iter().collect())
 }
 
+/// 文件的種類和它的條件（documents_document 叫 `d`）。相簿、錯題本和連結本的檔案也是 Markdown；每份文件只屬於一種。
+pub const KINDS: [(&str, &str); 6] = [
+    ("md", "d.format = 'md' AND d.presentation = 'article'"),
+    ("html", "d.format = 'html'"),
+    ("pdf", "d.format = 'pdf'"),
+    ("gallery", "d.format = 'md' AND d.presentation = 'gallery'"),
+    ("mistakes", "d.format = 'md' AND d.presentation = 'mistakes'"),
+    ("links", "d.format = 'md' AND d.presentation = 'links'"),
+];
+
 struct Filter {
     visible: &'static str,
     terms: Vec<String>,
     /// 空的代表「未分類」。
     categories: Option<Vec<Uuid>>,
     format: Option<String>,
+    /// KINDS 裡的條件。
+    kind: Option<&'static str>,
     tag: Option<Uuid>,
     visibility: Option<String>,
     favorite_of: Option<Uuid>,
@@ -324,6 +336,9 @@ impl Filter {
         }
         if let Some(format) = &self.format {
             sql.push(" AND d.format = ").push_bind(format.clone());
+        }
+        if let Some(kind) = self.kind {
+            sql.push(" AND ").push(kind);
         }
         if let Some(tag) = self.tag {
             sql.push(" AND EXISTS (SELECT 1 FROM documents_document_tags dt WHERE dt.document_id = d.id AND dt.tag_id = ");
@@ -379,6 +394,13 @@ async fn list(app: &App, visit: &Visit) -> Answer {
         visible: visible_to(pool, &user).await?,
         categories,
         format: given("file_format").map(|value| choose(value, &["html", "md", "pdf"])).transpose()?,
+        kind: match given("kind") {
+            Some(value) => {
+                let chosen = choose(value, &KINDS.map(|kind| kind.0))?;
+                KINDS.iter().find(|kind| kind.0 == chosen).map(|kind| kind.1)
+            }
+            None => None,
+        },
         tag: given("tag").map(id).transpose()?,
         visibility: given("visibility").map(|value| choose(value, &["public", "private", "lagging"])).transpose()?,
         favorite_of: matches!(filters.get("favorite"), Some("1" | "true")).then_some(user.id),

@@ -287,6 +287,34 @@ def covers(side):
     side.do("PATCH", f"/api/documents/{rows[0].split('|')[0]}/", {"cover_image": rows[1].split("|")[1]})
 
 
+def kinds(side):
+    """每種文件的數量和篩選：現在的資料，以及改成相簿、公開、移到回收桶之後。"""
+    def look():
+        for who in ("rt-admin", "rt-viewer"):
+            side.who = who
+            for kind in ("md", "html", "pdf", "gallery", "mistakes", "links"):
+                side.do("GET", f"/api/documents/?kind={kind}")
+        side.who = "rt-admin"
+        # 只比內容的數量：資料庫和磁碟的大小兩邊不一定相同。
+        answer = side.people[side.who].ask("GET", "/api/admin/system/")
+        side.steps.append(("內容統計", f"{answer.status} {json.dumps(json.loads(answer.raw)['content'], sort_keys=True)}"))
+
+    look()
+    rows = sql(side.database, "SELECT d.id, d.current_version_id FROM documents_document d WHERE d.format = 'md' AND d.presentation = 'article' AND NOT d.is_trashed"
+                              " AND NOT EXISTS (SELECT 1 FROM documents_articlepublication p WHERE p.document_id = d.id)"
+                              " AND NOT EXISTS (SELECT 1 FROM clipper_clippedarticle c WHERE c.document_id = d.id) ORDER BY d.created_at, d.id LIMIT 2").splitlines()
+    for row in rows:
+        document, version = row.split("|")
+        side.do("PATCH", f"/api/documents/{document}/", {"presentation": "gallery"})
+        title = sql(side.database, f"SELECT title FROM documents_document WHERE id = '{document}'").strip()
+        side.do("POST", f"/api/documents/{document}/publication/", {"version": version, "title": title})
+    look()
+    pictured = sql(side.database, "SELECT DISTINCT document_id FROM documents_documentimage ORDER BY document_id LIMIT 3").splitlines()
+    for document in pictured + [rows[0].split("|")[0]]:
+        side.do("DELETE", f"/api/documents/{document}/")
+    look()
+
+
 def forget(side):
     """把所有的文件都移到回收桶再永久刪除，確認每個相關的表都清乾淨。"""
     side.who = "rt-admin"
@@ -302,4 +330,4 @@ def forget(side):
         side.do("POST", f"/api/trash/{pk}/delete/", {"title": title, "confirm": True})
 
 
-sys.exit(bool(both(Side, errors, daily, pdf, covers, forget)[2]))
+sys.exit(bool(both(Side, errors, daily, pdf, covers, kinds, forget)[2]))

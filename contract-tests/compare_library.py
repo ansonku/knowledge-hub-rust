@@ -101,6 +101,7 @@ def cases():
     lists += [{"category": c["id"]} for c in categories] + [{"category": c["id"], "category_scope": "direct"} for c in categories[:4]]
     lists += [{"category": c} for c in ("uncategorized", "x", ZERO)] + [{"category": ZERO, "category_scope": "x"}]
     lists += [{"tag": t["id"]} for t in tags] + [{"tag": "x"}, {"file_format": "html"}, {"file_format": "md"}, {"file_format": "pdf"}, {"file_format": "x"}]
+    lists += [{"kind": k} for k in ("md", "html", "pdf", "gallery", "mistakes", "links", "article", "x")] + [{"kind": "gallery", "file_format": "html"}, {"kind": "md", "visibility": "public", "q": "a"}]
     lists += [{"visibility": v} for v in ("public", "private", "lagging", "x")] + [{"favorite": "1"}, {"favorite": "0"}]
     words = {row["title"][:3].strip() for row in documents[::3]} | {row["title"].split()[0] for row in documents[::4]} | {c["name"] for c in categories[:5]}
     words |= {t["name"] for t in tags[:5]} | {"%", "_", "\\", "(", "a", "THE", "channel 0", "設定 步驟", "**", "```", "不存在的詞", "\0", " ", "x" * 241, "'", "a & b", "!"}

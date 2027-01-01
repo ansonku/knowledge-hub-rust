@@ -10,7 +10,9 @@ use sqlx::{AssertSqlSafe, PgPool, types::Json};
 use uuid::Uuid;
 
 use crate::{
-    App, backups, comments, face_admin, files, images, messaging, pdf, quota,
+    App, backups, comments,
+    documents::KINDS,
+    face_admin, files, images, messaging, pdf, quota,
     site::Site,
     trash,
     users::audit,
@@ -24,9 +26,27 @@ pub fn is_online(seen: Option<DateTime<Utc>>) -> bool {
     seen.is_some_and(|seen| Utc::now() - seen < Duration::minutes(2))
 }
 
-async fn count_and_bytes(pool: &PgPool, table: &str, which: &str) -> sqlx::Result<(i64, i64)> {
-    let sql = format!("SELECT count(*), coalesce(sum(m.size), 0)::bigint FROM {table} m WHERE {which}");
+/// `counted` 決定算哪些；大小一律是全部。
+async fn count_and_bytes(pool: &PgPool, table: &str, counted: &str) -> sqlx::Result<(i64, i64)> {
+    let sql = format!(
+        "SELECT count(*) FILTER (WHERE {counted}), coalesce(sum(m.size), 0)::bigint FROM {table} m JOIN documents_document d ON d.id = m.document_id"
+    );
     sqlx::query_as(AssertSqlSafe(sql)).fetch_one(pool).await
+}
+
+/// 每種文件有幾份、幾份已公開，不含回收桶。
+async fn kinds(pool: &PgPool) -> sqlx::Result<Value> {
+    let counts = KINDS.map(|(kind, which)| {
+        format!(
+            "'{kind}', json_build_object('documents', count(*) FILTER (WHERE {which}), 'published', count(p.document_id) FILTER (WHERE {which}))"
+        )
+    });
+    let sql = format!(
+        "SELECT json_build_object({}) FROM documents_document d LEFT JOIN documents_articlepublication p ON p.document_id = d.id
+         WHERE NOT d.is_trashed",
+        counts.join(", ")
+    );
+    Ok(sqlx::query_scalar::<_, Json<Value>>(AssertSqlSafe(sql)).fetch_one(pool).await?.0)
 }
 
 /// 需要管理員注意的事。
@@ -153,8 +173,8 @@ pub async fn status(State(app): State<App>) -> Answer {
     .await?;
     let before = Utc::now() - images::grace();
     let versions = count_and_bytes(pool, "documents_version", "true").await?;
-    let images = count_and_bytes(pool, "documents_documentimage", "true").await?;
-    let videos = count_and_bytes(pool, "documents_documentvideo", "true").await?;
+    let images = count_and_bytes(pool, "documents_documentimage", "NOT d.is_trashed").await?;
+    let videos = count_and_bytes(pool, "documents_documentvideo", "NOT d.is_trashed").await?;
     let unused_images: (i64, i64) = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT count(*), coalesce(sum(i.size), 0)::bigint FROM documents_documentimage i WHERE {}",
         images::UNUSED
@@ -194,7 +214,7 @@ pub async fn status(State(app): State<App>) -> Answer {
         "generated_at": web::time(Utc::now()),
         "content": {
             "documents": active, "trashed": trashed, "versions": versions.0, "published": published, "collections": collections,
-            "tags": tags, "images": images.0, "videos": videos.0,
+            "tags": tags, "images": images.0, "videos": videos.0, "kinds": kinds(pool).await?,
         },
         "storage": {
             "versions_bytes": versions.1, "images_bytes": images.1, "videos_bytes": videos.1, "database_bytes": database,
